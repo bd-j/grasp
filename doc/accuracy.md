@@ -100,8 +100,8 @@ These are the sources of error in grasp, in the order a plan meets them.
 
 3. **Ringing,** from top-hat, rotation and macroturbulence kernels on
    features sharper than the working grid: about 1.2e-3/w for a bare top-hat
-   w samples wide, at most 2e-4/w for rotation, and 2–3e-4/ζ² for
-   macroturbulence. A Gaussian factor of σ = 0.5 sample in the product cuts
+   w samples wide, 1.8e-4/w^(3/2) for rotation, and 2.5e-4/ζ² for
+   macroturbulence, with the outputs evaluated exactly. A Gaussian factor of σ = 0.5 sample in the product cuts
    it about a thousandfold, which every instrument provides
    ([`methods.md`](methods.md), Ringing).
 

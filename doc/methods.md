@@ -234,30 +234,83 @@ test_unresolved_features).
 ## Ringing
 
 A transfer function is applied only up to the working grid's Nyquist
-frequency. Gaussians lose nothing there: on the 4× grid, `H` at Nyquist is
-below 1e-8 for σ ≥ 0.5 sample. But the transforms of the top-hat, rotation
-and macroturbulence kernels fall only as `ν⁻¹`, `ν^(−3/2)` and `ν⁻²`, so on
+frequency. For the band-limited readings that loses nothing, since their
+spectrum has nothing above it. The other readings have content there, and
+their working grid, 4 times finer than the samples, cuts it off at 2 cycles
+per sample. Gaussians lose nothing at that frequency: `H` there is below
+1e-8 for σ ≥ 0.5 sample. But the transforms of the top-hat, rotation and
+macroturbulence kernels fall only as `ν⁻¹`, `ν^(−3/2)` and `ν⁻²`, so on
 features sharper than the working grid, such as an unresolved line or a
-step, the part cut off rings. Measured against the reference on a step and
-a one-sample dip, from an output grid fine enough that the interpolation is
-negligible (`tests/test_fft.py`):
+step, the part cut off rings, as a truncated Fourier series does (Gibbs
+ringing).
+
+![A step smoothed by a bare top-hat 3 samples wide, and grasp's difference
+from the exact result](figures/ringing_step.png)
+
+*A step between two samples, read as straight lines and smoothed by a bare
+top-hat 3 samples wide. Top: the input samples (gray) and the exact result
+(`grasp.reference`). Bottom: grasp's difference from the exact result, with
+the outputs evaluated exactly. On grasp's working grid (solid) it oscillates
+at the grid's Nyquist period, half a sample, from the corners of the
+smoothed ramp, by up to 2.9e-4. A working grid 16 times finer than the
+samples (dashed) cuts that to 1.6e-5, and a Gaussian of σ = 0.5 sample
+convolved with the top-hat (blue) to 1.2e-7.*
+
+The size of the error follows from what is cut off. A feature whose
+smoothed transform is `F(ν)` changes by at most `2 ∫_N^∞ |F(ν)| dν` when
+everything above the frequency N is dropped. For a one-sample dip of depth
+0.8, under a top-hat 3 samples wide, that bound is 6.6e-4 at N = 2, and the
+error measured on the dip is 4.0e-4; under rotation and macroturbulence of
+2.5 samples, 5.4e-5 and 5.1e-5, against 4.0e-5 and 4.5e-5 measured.
+
+![The transform of a smoothed one-sample dip, and the largest error from
+cutting it off above a frequency N](figures/ringing_spectrum.png)
+
+*Left: the transform of a one-sample dip of depth 0.8 read as straight
+lines, `0.8 sinc²(ν)` (gray), smoothed by a bare top-hat (yellow), rotation
+(orange) and macroturbulence (green), and by the top-hat convolved with a
+Gaussian of σ = 0.5 sample (blue). The shaded band lies above the working
+grid's Nyquist frequency, and is cut off. Right: the bound `2 ∫_N^∞ |F|
+dν` on the error from cutting off everything above N, for the same
+kernels. The vertical lines mark grasp's working grid and one 16 times
+finer than the samples.*
+
+Measured against the reference on the step and the dip, with the outputs
+evaluated exactly (`notebooks/ringing.ipynb`; `tests/test_fft.py`,
+test_unresolved_features, bounds them):
 
 | Kernel | largest error at width w (samples) |
 | --- | --- |
 | top-hat, full width w | 1.9e-3 (w = 1), 4.0e-4 (3), 1.2e-4 (10), 3.9e-5 (30) |
 | rotation, v sin i = w, ε = 0.6 | 1.8e-4 (1), 4.0e-5 (2.5), 4.6e-6 (10), 1.1e-6 (25) |
 | macroturbulence, ζ = w | 2.5e-4 (1), 4.5e-5 (2.5), 1.7e-6 (10), 2.4e-7 (25) |
-| Gaussian, σ = w, for comparison | 1.2e-5 (0.25), 1.7e-8 (0.5), 1.5e-9 (1), 7.7e-11 (2) |
+| Gaussian, σ = w, for comparison | 1.1e-5 (0.25), 3.5e-12 (0.5), 1.9e-12 (1), 9.2e-13 (2) |
 
-So a bare top-hat must span about 12 samples to reach 1e-4. A Gaussian
-factor of σ = 0.5 sample in the product cuts the ringing about a
+The errors fall with width as the transforms fall with frequency: about
+1.2e-3/w for the top-hat, 1.8e-4/w^(3/2) for rotation and 2.5e-4/w² for
+macroturbulence. So a bare top-hat must span about 12 samples to reach
+1e-4. The Gaussian is cut off too, but only at σ = 0.25 sample, where its
+`H` at 2 cycles per sample is still 7e-3, does that show.
+
+![The largest error on a step and a one-sample dip against the kernel's
+width, for each kernel](figures/ringing_width.png)
+
+*The largest error on the step and the dip against the kernel's width w,
+in samples: the top-hat's full width, rotation's v sin i (ε = 0.6),
+macroturbulence's ζ and the Gaussian's σ. Filled symbols are grasp's
+working grid; open circles, the top-hat on a working grid 16 times finer
+than the samples. The dotted lines are the power laws above.*
+
+A Gaussian factor of σ = 0.5 sample in the product cuts the ringing about a
 thousandfold: on the same step and dip, a top-hat 1, 3 and 10 samples wide
 errs by 1.7e-6, 3.1e-7 and 9.4e-8 instead of 1.7e-3, 2.4e-4 and 1.2e-4
 (`tests/test_fft.py`, test_gaussian_factor_removes_ringing). Every
-instrument has such a factor; the XSL test spectra (Gaussian ⊗ rotation ⊗ pixel) are
-matched to ≤ 3.9e-6. For a bare kernel, the remedy is a finer working grid, not
-a finer output grid. A sampled kernel does worse: sampling rounds a top-hat's
-edges over one grid step.
+instrument has such a factor; the XSL test spectra (Gaussian ⊗ rotation ⊗
+pixel) are matched to ≤ 3.9e-6. For a bare kernel, the remedy is a finer
+working grid, not a finer output grid: 16 times finer than the samples cuts
+the top-hat's error by 16 to 30 times. grasp's is fixed at 4 times
+(`grasp.fft.OVERSAMPLE_IN`, a module constant, not an option). A sampled
+kernel does worse: sampling rounds a top-hat's edges over one grid step.
 
 ## Output pixels
 
