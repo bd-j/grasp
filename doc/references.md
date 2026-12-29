@@ -139,6 +139,48 @@ source" (§1).
   extraction sampling must be made according to more empirical factors".
   This is Robertson's point too.
 
+## de Graaff, A. et al. 2024
+
+"Ionised gas kinematics and dynamical masses of z ≳ 6 galaxies from
+JADES/NIRSpec high-resolution spectroscopy", A&A
+([arXiv:2308.09742](https://arxiv.org/abs/2308.09742)). It measures the
+gas kinematics of six galaxies at 5.5 < z < 7.4 with a forward model of
+NIRSpec's micro-shutter array (`msafit`), which follows the light of the
+source through the shutter, the spectrograph and the detector. Because the
+model includes the source's morphology, "the point source resolution is of
+relevance" (App. A), not the nominal one.
+
+- **The point source's LSF** (§3.2, App. A). The PSFs are built by Fourier
+  optics, "tracing monochromatic point sources through NIRSpec" at
+  positions every 0.02″ across the shutter, and include "the diffraction
+  and light losses ... caused by the masking by the micro-shutter slitlets
+  and spectrograph pupil". The shutters' open area is about 0.2″ × 0.46″,
+  JWST's PSF is diffraction-limited beyond 3.2 µm, and the detector's 0.1″
+  pixels undersample it at all wavelengths. So "there is a strong variation
+  of the PSF shape within the shutter", and "the position of the flux
+  centroid within the shutter therefore strongly affects the shape of the
+  flux distribution on the detector".
+
+- **Against the nominal resolving power** (Fig. A.1). The JDox curves are
+  pre-launch estimates "for a uniformly-illuminated slit". For a point
+  source at the shutter's center, G395H's resolving power is "substantially
+  higher": about 1.9 times the nominal at 2.9 µm, falling to about 1.5
+  times at 5.1 µm (read from Fig. A.1), "due to the fact that the ratio
+  between the spatial PSF FWHM and the slit width increases with
+  wavelength". The point source's dispersion is σ ≈ 25–30 km/s at the
+  wavelengths they fit (§4.1). They estimate a 10–20% systematic uncertainty
+  in the PSF's FWHM, and caution that their LSF "does not include
+  broadening that is usually introduced by the reduction pipeline when
+  resampling and combining data from multiple exposures".
+
+- **For grasp.** This is a point source in a slit, as for grasp's
+  `slit_transfer` ([`kernels.md`](kernels.md), Seeing clipped by a slit),
+  but in the regime that kernel leaves out: a slit about as wide as a
+  diffraction-limited PSF, where the slit clips the field rather than the
+  intensity. Such an LSF enters grasp as a table (`LSF.from_table`). grasp's
+  NIRSpec test instruments take the JDox curves (`tests/data/README.md`),
+  so they describe a uniformly illuminated shutter.
+
 ## Anderson, J. & King, I. R. 2000
 
 "Toward High-Precision Astrometry with WFPC2. I. Deriving an Accurate

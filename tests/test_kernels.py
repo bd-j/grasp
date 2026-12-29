@@ -383,6 +383,126 @@ def test_masked_fiber_gradients(half_width):
         assert g_a == 0 and np.isclose(g_r, g_circle, rtol=1e-10)
 
 
+# (σ, a, s) for the slit: seeing narrower than, like and broader than the slit,
+# centered and off-center, a source at the slit's edge, and one beyond it
+SLITS = [(0.5, 2.0, 0.0), (1.0, 1.0, 0.0), (1.0, 2.0, 0.7), (0.5, 1.0, -0.9),
+         (3.0, 1.0, 0.2), (0.8, 1.0, 1.0), (0.3, 1.0, 1.4)]
+# frequencies far beyond NU, where erf of a complex argument would overflow
+NU_HIGH = np.array([3.7, 12.3, 41.1])
+
+
+def slit_transform(sigma, half_width, offset, nu):
+    """∫ K(t) exp(−2πiνt) dt for the slit, by adaptive quadrature over ``|t| ≤ a``."""
+    k = lambda t: float(kernels.slit_profile(jnp.asarray(t), sigma, half_width, offset))
+    part = lambda f: quad(lambda t: k(t) * f(2 * np.pi * nu * t), -half_width, half_width,
+                          epsabs=1e-14, epsrel=1e-13, limit=2000)[0]
+    return part(np.cos) - 1j * part(np.sin)
+
+
+@pytest.mark.parametrize("sigma, half_width, offset", SLITS)
+def test_slit_transfer(sigma, half_width, offset):
+    """The slit kernel has unit area, its closed-form transfer function is its profile's transform, and its mean is `slit_mean`.
+
+    Against adaptive quadrature over the slit, at the frequencies of the
+    other kernels' tests and up to ν = 41.1, where ``2π²σ²ν²`` reaches
+    1.5e4 and erf of a complex argument would overflow. Measured: area
+    within 2.2e-16 of 1; H within 3.7e-14 of the quadrature, and H(0)
+    within 3.1e-14 of 1, the worst case being the source on the slit's edge
+    (the Faddeeva function's own error, against the area's erfc); the mean
+    within 2.2e-16.
+    """
+    profile = lambda t: float(kernels.slit_profile(jnp.asarray(t), sigma, half_width, offset))
+    area = quad(profile, -half_width, half_width, epsabs=1e-15, epsrel=1e-14, limit=400)[0]
+    assert area == pytest.approx(1, abs=1e-14)
+    nu = np.concatenate([NU, NU_HIGH])
+    numeric = np.array([slit_transform(sigma, half_width, offset, n) for n in nu])
+    H = np.asarray(kernels.slit_transfer(jnp.asarray(nu), sigma, half_width, offset))
+    assert np.max(np.abs(H - numeric)) < 1e-13
+    assert abs(H[0] - 1) < 1e-13
+    mean = quad(lambda t: t * profile(t), -half_width, half_width, epsabs=1e-15, epsrel=1e-14,
+                limit=400)[0]
+    assert float(kernels.slit_mean(sigma, half_width, offset)) == pytest.approx(mean, abs=1e-14)
+
+
+def test_slit_limits():
+    """A slit much wider than the seeing passes the seeing; seeing much broader than the slit fills it.
+
+    At a = 50σ the kernel is the seeing's Gaussian moved to the source,
+    ``exp(−2πiνs) exp(−2π²σ²ν²)``, and its mean is s, both exactly
+    (measured: 0). At σ = 1000a, with s = 0.2a, it is the slit's top-hat
+    but for the seeing's slope and curvature across the slit, of order
+    ``(a/σ)²``: measured 1.2e-7. Its mean is then ``s a²/(3σ²)``, the
+    slope's share, to within 1.2e-5 of itself. The digits the closed form
+    loses this far into the filled slit, about 4e-11 (doc/kernels.md), are
+    well below either.
+    """
+    nu = jnp.linspace(0.0, 3.0, 301)
+    H = kernels.slit_transfer(nu, 0.4, 20.0, 0.3)
+    shifted = kernels.gaussian_transfer(nu, 0.4) * jnp.exp(-2j * jnp.pi * nu * 0.3)
+    assert np.max(np.abs(H - shifted)) < 1e-15
+    assert float(kernels.slit_mean(0.4, 20.0, 0.3)) == pytest.approx(0.3, abs=1e-15)
+    H = kernels.slit_transfer(nu, 1000.0, 1.0, 0.2)
+    assert np.max(np.abs(H - kernels.tophat_transfer(nu, 2.0))) < 1e-6
+    assert float(kernels.slit_mean(1000.0, 1.0, 0.2)) == pytest.approx(0.2 / 3e6, rel=1e-4)
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.4])
+def test_slit_edges(offset):
+    """The profile is zero beyond the slit and positive within it; at high frequency H is set by its edges.
+
+    Integrating by parts, H is a series in ``1/(2πiν)`` whose terms are the
+    jumps at the edges in K and its derivatives, ``K^(n)(a) exp(−2πiνa) −
+    K^(n)(−a) exp(2πiνa)``. The steps give the leading ``1/ν``, the slopes
+    and curvatures the next two. At ν = 1000.37 and 10000.37 (σ = a = 1),
+    where erf of a complex argument would overflow, the closed form matches
+    those three terms to 7.6e-12 of |H| (the fourth term's share), and to
+    3.5e-12 (the Faddeeva function's error, with |H| ≈ 1e-5).
+    """
+    sigma, a = 1.0, 1.0
+    t = a * np.array([-1.5, -1.001, -0.999, 0.0, 0.999, 1.001, 1.5])
+    K = np.asarray(kernels.slit_profile(t, sigma, a, offset))
+    inside = np.abs(t) < a
+    assert np.all(K[~inside] == 0.0) and np.all(K[inside] > 0.0)
+    # the jumps at the edges, in K and its first two derivatives (Gaussian: K' = −(t − s)K/σ²)
+    k = {e: float(kernels.slit_profile(jnp.asarray(e), sigma, a, offset)) for e in (-a, a)}
+    d1 = {e: -(e - offset) / sigma**2 * k[e] for e in (-a, a)}
+    d2 = {e: ((e - offset)**2 / sigma**4 - 1 / sigma**2) * k[e] for e in (-a, a)}
+    for nu in (1000.37, 10000.37):
+        jump = lambda f: f[a] * np.exp(-2j * np.pi * nu * a) - f[-a] * np.exp(2j * np.pi * nu * a)
+        w = 2j * np.pi * nu
+        series = -jump(k) / w - jump(d1) / w**2 - jump(d2) / w**3
+        H = complex(kernels.slit_transfer(jnp.asarray(nu), sigma, a, offset))
+        assert abs(H / series - 1) < 1e-10
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.7, 1.0, 1.4, -2.0])
+def test_slit_gradients(offset):
+    """Gradients in σ, a and s match finite differences, the mean's too.
+
+    The offsets put the source at the slit's center, inside it, on its edge
+    (where the closed form switches the edge's sign, though the function is
+    analytic there) and beyond each edge. Finite differences are checked at
+    the frequencies of the other kernels' tests; at `NU_HIGH`, where H
+    oscillates too fast in a and s for them, the gradients are checked to be
+    finite.
+    """
+    nu = jnp.asarray(NU)
+    check_grads(lambda s, a, o: kernels.slit_transfer(nu, s, a, o), (0.8, 1.0, offset), order=2)
+    check_grads(lambda s, a, o: kernels.slit_mean(s, a, o), (0.8, 1.0, offset), order=2)
+    jac = jax.jacfwd(lambda p: kernels.slit_transfer(jnp.asarray(NU_HIGH), *p))(
+        jnp.array([0.8, 1.0, offset]))
+    assert np.all(np.isfinite(jac))
+
+
+def test_slit_broadcasts():
+    """Widths of shape (L, 1) against frequencies of shape (1, F) give (L, F), as an LSF in λ needs."""
+    sigma = jnp.array([[0.5], [1.0], [1.5]])
+    H = kernels.slit_transfer(jnp.asarray(NU)[None, :], sigma, 1.0, 0.2)
+    assert H.shape == (3, NU.size)
+    assert np.allclose(H[1], kernels.slit_transfer(jnp.asarray(NU), 1.0, 1.0, 0.2), rtol=0,
+                       atol=1e-15)
+
+
 def test_moffat_profile():
     """The truncated Moffat has unit area and matches the independent NumPy version."""
     from analytic import moffat_profile as moffat_np
