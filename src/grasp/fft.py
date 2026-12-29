@@ -41,8 +41,9 @@ one jit-friendly call. The pipeline (PLAN.md D5; doc/methods.md):
 `FFTPlan.working` stops before step 4's interpolation and returns the
 smoothed spectrum on the working grid, or on one an integer factor finer,
 for a second pass that reads it as band-limited (`grasp.direct`).
-`output_range` gives the outputs a plan on a lattice can hold, for callers
-that split their outputs among inputs (`grasp.stitched`).
+`output_range` gives the outputs a plan can hold, for callers that split
+their outputs among inputs (`grasp.stitched`) or reach past them
+(`grasp.direct`'s knots).
 """
 
 import jax
@@ -77,18 +78,19 @@ def _shifts(kind, z_range):
 
 
 def output_range(source, kind, reach, z_range=(0.0, 0.0)):
-    """The outputs an `FFTPlan` accepts for an input on a lattice.
+    """The outputs an `FFTPlan` accepts for an input.
 
     A plan refuses outputs that the input does not cover, together with the
     kernels' reach, the reading's margin and a few working-grid steps, at
     every redshift in ``z_range``. This is the range it accepts, narrowed by
     one value's spacing at each end so that it is never wider than the
-    plan's own check.
+    plan's own check. The values are the samples, or the pixels' midpoints;
+    off a lattice, their spacing is the median one.
 
     Parameters
     ----------
-    source : Samples
-        The input, on a uniform lattice in ``kind``.
+    source : Samples or Pixels
+        The input.
     kind : str
         Working coordinate, ``"velocity"`` or ``"wavelength"``.
     reach : float
@@ -100,25 +102,27 @@ def output_range(source, kind, reach, z_range=(0.0, 0.0)):
     -------
     lo, hi : float
         Bounds of the outputs, observed frame, in the coordinate ``kind``.
-
-    Raises
-    ------
-    ValueError
-        If the input lies on no uniform lattice in ``kind``.
     """
-    on_lattice = lattice(to_coord(source.wave, kind))
-    if on_lattice is None:
-        raise ValueError(f"the input is not on a uniform lattice in the {kind} coordinate")
-    origin, h = on_lattice
+    if isinstance(source, Pixels):
+        x = to_coord(source.edges, kind)
+        x_in, h = 0.5 * (x[1:] + x[:-1]), np.median(np.diff(x))
+        on = lattice(x)
+    else:
+        x_in = to_coord(source.wave, kind)
+        on = lattice(x_in)
+        h = np.median(np.diff(x_in))
+    if on is not None:
+        # the values where a plan puts them: on their lattice
+        h = on[1]
+        first = on[0] + (h / 2 if isinstance(source, Pixels) else 0.0)
+        x_in = first + h * np.arange(x_in.size)
     reading = source.plan_reading
     dx = h if reading in readings.BANDLIMITED else h / OVERSAMPLE_IN
     shifts = _shifts(kind, z_range)
     # FFTPlan needs outputs ≥ x_in[0] + max shift + reach + margin + 4 dx + h,
     # and ≤ x_in[-1] + min shift − reach − margin − 4 dx − 2 h
     pad = reach + readings.margin(reading) * h + 4 * dx
-    lo = origin + shifts.max() + pad + 2 * h
-    hi = origin + (source.size - 1) * h + shifts.min() - pad - 3 * h
-    return lo, hi
+    return x_in[0] + shifts.max() + pad + 2 * h, x_in[-1] + shifts.min() - pad - 3 * h
 
 
 def default_interpolation(reading):

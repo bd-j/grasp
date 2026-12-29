@@ -124,7 +124,19 @@
 
 ## Accuracy and speed (Phase 3)
 
-- [ ] Extend the knots a few intervals past the end outputs. Within about 6 knot intervals of the first and last outputs, the not-a-knot spline errs 6–9 times more than in the interior, where the a-priori bound holds (`tests/test_accuracy.py`, test_bounds_hold_on_knots: 1.2e-6 against 1.9e-7 at 8 knots per σ). Six more knots at each end would bring the end outputs to the interior's accuracy, at the cost of needing the input to cover `6σ/knots_per_sigma` more at each end (0.75σ at the default), which could refuse a setup that now just covers its outputs. Ask before changing.
+- [ ] A warp, as a user-selectable alternative to banded sums for an LSF in λ, where it is accurate enough.
+
+  - **What.** The static change of coordinate `x = ∫ dλ/σ(λ)`, built once, makes a Gaussian LSF of varying σ nearly a unit Gaussian in x, so an FFT can apply it: the first pass's band-limited spectrum is evaluated on a grid uniform in x (exactly, by the Kaiser-Bessel interpolation it already has), multiplied by the unit kernel's transfer function, and evaluated at the outputs. Any K of fixed shape applies the same way, if all its widths scale together. This is the README's "resampling onto irregular wavelength/velocity grids (for variable kernels)". Not to be confused with a traced warp (smooth's Phase 8: gradients in the LSF's shape), which stays unbuilt.
+
+  - **Why it may pay.** Banded sums cost about `16 σ/Δx` weights per output, so they grow with the LSF's width and with the outputs' density; an FFT does not. In the benchmarks, sedpy's warped FFT (`smoothtype="lsf"`) is 2.6–3.1 times faster than grasp's banded sums for point samples at `w` = 20 (28 against 74 ms at 10⁶), and for outputs denser than the LSF grasp's own FFT path is 10–21 times faster than banded sums, knots included (`doc/benchmarks.md`). A smoothed library kept on the input's grid is the case that would gain most.
+
+  - **Accuracy.** The warp is approximate to first order in σ′ = dσ/dλ: in λ its kernel is `N(x(λ) − x(λ′); 1)/σ(λ′)`, neither convention, shifted by `σσ′/2` and skewed by `3σ′`. Measured in smooth with the reference: ≤ 7e-7 of the local flux for MILES, DESI and the NIRSpec gratings, but 2.2e-4 for NIRSpec PRISM, whose σ changes by up to 2% of itself per σ (`doc/methods.md`, Why not a warp). On a unit-depth line as narrow as the kernel the error is about `0.1 g` of its depth, with g the scale's derivative, for every shape tried (smooth PLAN.md D4). Subtracting an input resolution in quadrature changes the kernel's shape in x unless σ_in scales with σ.
+
+  - **The check.** The error is known before any call from σ(λ) alone, so: measure it against banded sums (exact) on the test truths and on LSFs of chosen σ′, as a function of max |σ′| over the outputs; add it to `Smoother.accuracy()` as the warp's term; and offer the warp as an option (e.g. `lsf_method="banded" | "warp"`), perhaps with an `"auto"` that takes the warp where its bound is below a tolerance and it is faster, as the README's "automatic choice of the most efficient method" suggests. Time it against banded sums and sedpy in `tests/test_timing.py`.
+
+  - **History.** smooth planned the warp as the method for varying LSFs and deferred it (2026-12-08) once banded sums proved exact and cheap for pixels about one σ wide, keeping it as an option for outputs much denser than the LSF (smooth `doc/dev-history.md`, Variable LSFs). grasp's `doc/methods.md` (Why not a warp) and `doc/glossary.md` (Warp) say grasp does not build it; they would change.
+
+  - **Update.** `grasp.direct` or a module of its own, `grasp.smoother` (the option, `summary()`, `accuracy()`), `doc/methods.md`, `doc/lsf_and_prf.md`, `doc/glossary.md`, `doc/accuracy.md`, `doc/usage.md`, `doc/benchmarks.md`, and tests: warp against banded sums and the reference, its error against σ′, and the bound holding.
 
 - [ ] Optionally, segment sums of the cubic and linear interpolants from the B-spline's tabulated moments, as the exact evaluation's now are: they build more slowly than it (0.85 s at 10⁶ for the cubic from `h/4`, against 0.41 s).
 

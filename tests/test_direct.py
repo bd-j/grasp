@@ -27,7 +27,7 @@ from scipy.optimize import brentq
 from scipy.special import ndtr
 
 from grasp import direct, kernels, reference
-from grasp.direct import BandedPlan, Profile, banded_weights
+from grasp.direct import KNOT_MARGIN, BandedPlan, Profile, banded_weights
 from grasp.grids import lattice, midpoints, to_coord
 from grasp.instrument import LSF, PRF
 from grasp.readings import TAPER
@@ -564,10 +564,11 @@ def test_knots_native_c3k(name, lo, hi, knots_per_sigma):
     The Sun's native Hα and Ca H&K cutouts under an LSF rising from 0.15 Å
     at the blue end of the samples by 0.003 per Å (as in
     `test_samples_match_reference`), sampled every 0.02 Å, 7.5 to 19.5 per
-    σ. Measured, relative to the local flux: 1.2e-5 (Hα) and 2.1e-5 (Ca H&K)
-    at 4 knots per σ, where the flux is 0.96 and 0.81 of its largest; 7.2e-7
-    and 1.4e-6 at 8. The error falls as the fourth power of the knots'
-    spacing.
+    σ. Measured, relative to the local flux: 4.9e-6 (Hα) and 1.6e-5 (Ca H&K)
+    at 4 knots per σ, where the flux is 0.82 and 0.30 of its largest; 3.0e-7
+    and 9.6e-7 at 8. The error falls as the fourth power of the knots'
+    spacing. (With the knots ending at the end outputs, before
+    `KNOT_MARGIN`: 1.2e-5 and 2.1e-5, and 7.2e-7 and 1.4e-6.)
     """
     data = load_input(name)
     lsf = LSF(sigma_lambda=lambda lam: 0.15 + 0.003 * (lam - lo))
@@ -577,8 +578,9 @@ def test_knots_native_c3k(name, lo, hi, knots_per_sigma):
                          knots_per_sigma=knots_per_sigma)
     each = BandedPlan(Samples(data["wave"]), samples, "velocity", 0.0, lsf, knots_per_sigma=None)
     assert knotted.knots is not None
-    flux, ones = jnp.asarray(data["flux"]), jnp.ones(each.nu.size)
-    out, ref = np.asarray(knotted(flux, ones)), np.asarray(each(flux, ones))
+    flux = jnp.asarray(data["flux"])
+    out = np.asarray(knotted(flux, jnp.ones(knotted.nu.size)))
+    ref = np.asarray(each(flux, jnp.ones(each.nu.size)))
     assert np.max(np.abs(out / ref - 1)) < (1e-4 if knots_per_sigma == 4 else 5e-6)
 
 
@@ -586,7 +588,8 @@ def test_knots_when():
     """Knots are used for outputs denser than knots_per_sigma per σ somewhere, if fewer than the outputs.
 
     Under an LSF of σ = 0.5 Å: samples every 0.05 Å (10 per σ) take knots,
-    which span them exactly; every 0.1 Å (5 per σ) do not, nor do random
+    which reach `KNOT_MARGIN` knot intervals past them; every 0.1 Å (5 per
+    σ) do not, nor do random
     samples, which are close somewhere but where knots would outnumber them.
     Through knots, a constant stays constant, as samples and as pixel
     averages. A PRF is always summed output by output.
@@ -595,7 +598,8 @@ def test_knots_when():
     dense = 4990.0 + 0.05 * np.arange(201)
     plan = BandedPlan(Samples(WAVE), Samples(dense), "velocity", 0.0, lsf)
     assert plan.knots is not None and plan.knots.size < dense.size
-    assert plan.knots[0] == dense[0] and plan.knots[-1] == dense[-1]
+    assert plan.knots[0] < dense[0] and plan.knots[-1] > dense[-1]
+    assert np.allclose(plan.knot_margins, KNOT_MARGIN, rtol=0.02)
     assert BandedPlan(Samples(WAVE), Samples(4990.0 + 0.1 * np.arange(101)), "velocity", 0.0,
                       lsf).knots is None
     random = np.sort(np.random.default_rng(2).uniform(4990.0, 5010.0, 40))

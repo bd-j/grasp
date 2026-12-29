@@ -209,10 +209,13 @@ where each step has its own E (`grasp.accuracy`):
   ([`lsf_and_prf.md`](lsf_and_prf.md)).
 
 - **The knots.** Outputs interpolated from knots by a cubic spline lose what
-  the cubic interpolant from a grid of the knots' spacing loses. This holds
-  away from the end outputs: within about 6 knot intervals of the first and
-  last outputs, the spline's not-a-knot end conditions let it err up to
-  about 10 times more (measured: 6–9 times).
+  the cubic interpolant from a grid of the knots' spacing loses. The
+  spline's not-a-knot end conditions err more near its end knots, so the
+  knots reach 4 knot intervals past the first and last outputs, which puts
+  the end outputs within the bound too. Where the input does not reach that
+  far, the knots stop short, and `summary()` says so: the end outputs may
+  then err up to about 10 times more (measured: 6.6–9.4 times with the
+  knots ending at the outputs).
 
 Two more figures are reported that are not errors of the plan's: how far
 the input's reading is from the band-limited reading of the same values,
@@ -248,7 +251,7 @@ it is quoted for (`tests/test_accuracy.py`), with h the input's spacing:
 | lines of the input's resolution (3 samples per FWHM), band-limited, smoothed by h more: cubic from `h/2` | 6.2e-5 | 6.7e-5 |
 | the same, cubic from `h/4` | 3.6e-6 | 3.8e-6 |
 | the same, cubic from `h/8` | 2.2e-7 | 2.3e-7 |
-| the same lines under an LSF in λ of σ = 13 h, outputs every h from knots, away from the ends: 2 knots per σ | 6.3e-5 | 6.7e-5 |
+| the same lines under an LSF in λ of σ = 13 h, outputs every h from knots: 2 knots per σ | 6.4e-5 | 6.7e-5 |
 | the same, 4 knots per σ | 3.1e-6 | 3.4e-6 |
 | the same, 8 knots per σ (the default) | 1.9e-7 | 2.0e-7 |
 
@@ -293,13 +296,13 @@ lines smoothed in closed form.*
 
 | Setting | ms per call | error, `σ_t` = 1.6 | error, `σ_t` = 3.3 |
 | --- | --- | --- | --- |
-| linear from `h/8` | 4.7–6.2 | 5.7e-4 | 9.8e-5 |
+| linear from `h/8` | 4.5–4.8 | 5.7e-4 | 9.8e-5 |
 | linear from `h/32` | 29 | 3.7e-5 | 6.2e-6 |
-| cubic from `h/2` | 1.6–1.8 | 4.6e-5 | 1.7e-6 |
-| cubic from `h/4` (default for other readings) | 3.1 | 3.4e-6 | 1.1e-7 |
-| cubic from `h/8` | 4.9–5.0 | 2.0e-7 | 8.2e-9 |
+| cubic from `h/2` | 1.6–1.7 | 4.6e-5 | 1.7e-6 |
+| cubic from `h/4` (default for other readings) | 2.9–3.1 | 3.4e-6 | 1.1e-7 |
+| cubic from `h/8` | 4.5–4.6 | 2.0e-7 | 8.2e-9 |
 | cubic from `h/16` | 14 | 1.3e-8 | 4.3e-10 |
-| band-limited (exact; default here) | 1.7–1.8 | — | — |
+| band-limited (exact; default here) | 1.8 | — | — |
 
 The cubic B-spline is far better than linear interpolation at any cost: from
 `h/4` it is 11 times more accurate than linear from `h/32`, at a ninth of the
@@ -334,10 +337,10 @@ outnumber the outputs, and every output is summed.*
 
 | `knots_per_sigma` | sums per call | ms per call | largest relative error |
 | --- | --- | --- | --- |
-| None (every output) | 2500 | 1.64 | — |
-| 8 (default) | 1594 | 1.02 | 3.4e-7 |
-| 4 | 798 | 0.61 | 6.4e-6 |
-| 2 | 400 | 0.33 | 1.3e-4 |
+| None (every output) | 2500 | 1.93 | — |
+| 8 (default) | 1602 | 1.11 | 3.5e-7 |
+| 4 | 806 | 0.59 | 6.3e-6 |
+| 2 | 408 | 0.33 | 1.3e-4 |
 
 The error falls as the fourth power of the knots' spacing, and the cost in
 proportion to their number.
@@ -348,14 +351,14 @@ with its default output evaluation:
 
 | Reading | input | build and compile (s) | ms per call |
 | --- | --- | --- | --- |
-| `"bandlimited"` | on a lattice | 0.08 | 1.8 |
-| `"cubic"` | on a lattice | 0.19 | 4.7 |
-| `"linear"` | on a lattice | 0.08 | 4.3 |
-| `"cubic"` | off a lattice | 0.77 | 11.0 |
-| `"linear"` | off a lattice | 0.60 | 9.8 |
+| `"bandlimited"` | on a lattice | 0.05 | 1.8 |
+| `"cubic"` | on a lattice | 0.16 | 4.6 |
+| `"linear"` | on a lattice | 0.11 | 4.5 |
+| `"cubic"` | off a lattice | 0.34 | 11.0 |
+| `"linear"` | off a lattice | 0.26 | 9.1 |
 
 The readings that are not band-limited work on a grid 4 times finer, and off
-a lattice they add the spreading, about twice the call and ten times the
+a lattice they add the spreading, about twice the call and twice the
 build. The reading should be chosen for what the values are
 ([`sampling.md`](sampling.md)); these costs rarely decide it.
 

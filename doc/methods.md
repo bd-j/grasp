@@ -391,11 +391,15 @@ of its Gaussian (8 by default), `BandedPlan` sums at knots instead, uniform
 in `u = ∫ dλ/σ`, that many per unit of u, and interpolates the outputs by a
 not-a-knot cubic spline in u (one tridiagonal solve per call), or averages
 the spline over each pixel. Only where it pays: where the knots are also
-fewer than the outputs. Its error falls as the fourth power of the knots'
-spacing: on native C3K near Hα and Ca H and K under an LSF rising from 0.15 to
-0.39 Å, sampled every 0.02 Å, 1.2e-5 and 2.1e-5 of the local flux at 4 knots
-per σ, and 7.2e-7 and 1.4e-6 at 8 (`tests/test_direct.py`). The cost is in
-[`accuracy.md`](accuracy.md).
+fewer than the outputs. The spline's end conditions err more near its end
+knots, up to 9.4 times its error elsewhere, so the knots reach
+`KNOT_MARGIN` = 4 knot intervals past the first and last outputs, as far as
+the input covers, which brings the end outputs to the interior's accuracy
+(`tests/test_accuracy.py`). Its error falls as the fourth power of the
+knots' spacing: on native C3K near Hα and Ca H and K under an LSF rising
+from 0.15 to 0.39 Å, sampled every 0.02 Å, 4.9e-6 and 1.6e-5 of the local
+flux at 4 knots per σ, and 3.0e-7 and 9.6e-7 at 8 (`tests/test_direct.py`).
+The cost is in [`accuracy.md`](accuracy.md).
 
 **Why not a warp.** The change of coordinate `x = ∫ dλ/σ(λ)` makes a
 Gaussian LSF of varying σ a unit Gaussian in x, nearly, so that an FFT could

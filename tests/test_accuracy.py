@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from grasp import accuracy, reference
+from grasp.direct import KNOT_MARGIN
 from grasp.instrument import LSF
 from grasp.resolution import CKMS, SIGMA_TO_FWHM
 from grasp.sampling import Samples
@@ -23,6 +24,10 @@ WAVE = np.exp(X / CKMS)
 DIP = np.where(np.arange(N) == 1000, 0.0, 1.0)
 # outputs around the dip, off the samples
 X_OUT = X[1000] + 0.123 + np.linspace(-40.0, 40.0, 801)
+# outputs from knots: an LSF in λ of σ ≈ 13 samples, and separated lines of unit
+# depth, the first 5 samples from the first output (sample 300)
+KNOT_LSF = LSF(sigma_lambda=12.0 * 5500.0 / CKMS)
+KNOT_LINES = X[305] + 110.0 * np.arange(13) + 0.37
 
 
 def test_interpolation_error_sums_the_aliases():
@@ -106,32 +111,43 @@ def test_bounds_hold_on_lines(upsample):
 
 @pytest.mark.parametrize("knots_per_sigma", [2, 4, 8])
 def test_bounds_hold_on_knots(knots_per_sigma):
-    """Under an LSF in λ, outputs interpolated from knots are bounded within 1.5 times, away from the ends.
+    """Under an LSF in λ, outputs interpolated from knots are bounded within 1.5 times, ends included.
 
     One output per input sample under an LSF of σ ≈ 13 samples; separated
     band-limited lines of unit depth, 3 samples per FWHM, the first 5
-    samples from the first output; against every output summed itself.
-    Measured (error, bound): 6.3e-5, 6.7e-5 (2 knots per σ); 3.1e-6, 3.4e-6
-    (4); 1.9e-7, 2.0e-7 (8). Within 6 knot intervals of the end outputs the
-    not-a-knot spline errs more: 4.7e-4, 2.9e-5 and 1.2e-6, 7.0, 8.6 and 6.2
-    times the bound.
+    samples from the first output; against every output summed itself. The
+    knots reach `KNOT_MARGIN` intervals past the end outputs. Measured
+    (error, bound): 6.4e-5, 6.7e-5 (2 knots per σ); 3.1e-6, 3.4e-6 (4);
+    1.9e-7, 2.0e-7 (8). With the knots ending at the end outputs, the
+    errors there were 6.6–9.4 times the interior's.
     """
     sigma_in = 3 / SIGMA_TO_FWHM
-    centers = X[305] + 110.0 * np.arange(13) + 0.37
-    flux = 1 + sum(gaussian_line_gaussian(X, c, sigma_in, 1.0, 0.0) - 1 for c in centers)
+    flux = 1 + sum(gaussian_line_gaussian(X, c, sigma_in, 1.0, 0.0) - 1 for c in KNOT_LINES)
     out = Samples(WAVE[300:1700])
-    lsf = LSF(sigma_lambda=12.0 * 5500.0 / CKMS)
-    knots = Smoother(Samples(WAVE, sigma_v=sigma_in), out, lsf=lsf,
+    knots = Smoother(Samples(WAVE, sigma_v=sigma_in), out, lsf=KNOT_LSF,
                      knots_per_sigma=knots_per_sigma)
-    every = Smoother(Samples(WAVE, sigma_v=sigma_in), out, lsf=lsf, knots_per_sigma=None)
-    assert knots.plan.knots is not None
-    error = np.abs(np.asarray(knots(flux)) - np.asarray(every(flux)))
+    every = Smoother(Samples(WAVE, sigma_v=sigma_in), out, lsf=KNOT_LSF, knots_per_sigma=None)
+    assert np.allclose(knots.plan.knot_margins, KNOT_MARGIN, rtol=0.01)
+    error = np.max(np.abs(np.asarray(knots(flux)) - np.asarray(every(flux))))
     bound = knots.accuracy()["output"]
-    # the outputs within 6 knot intervals of each end (σ ≈ 13.2 samples)
-    n_end = int(np.ceil(6 * 13.2 / knots_per_sigma))
-    interior = error[n_end:-n_end].max()
-    assert interior <= bound <= 1.5 * interior
-    assert error.max() <= 10 * bound
+    assert error <= bound <= 1.5 * error
+    assert "the knots reach only" not in knots.summary()
+
+
+def test_knots_short_of_their_margin():
+    """Where the input does not reach past the outputs, the knots stop short, and say so.
+
+    The first output 130 samples into the input leaves room for 0.28 knot
+    intervals at 2 per σ below it (its band needs 8σ, about 106 samples,
+    and the taper 16), and the full margin above. It was accepted before
+    the knots reached past the outputs, and still is.
+    """
+    sigma_in = 3 / SIGMA_TO_FWHM
+    sm = Smoother(Samples(WAVE, sigma_v=sigma_in), Samples(WAVE[130:1700]), lsf=KNOT_LSF,
+                  knots_per_sigma=2)
+    low, high = sm.plan.knot_margins
+    assert 0 < low < 1 and high == pytest.approx(KNOT_MARGIN, rel=0.01)
+    assert "the knots reach only 0.28 of their 4 intervals" in sm.summary()
 
 
 def test_worst_case():

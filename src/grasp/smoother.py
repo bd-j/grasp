@@ -31,7 +31,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from grasp import accuracy, kernels, readings
-from grasp.direct import KNOTS_PER_SIGMA, NSIGMA, BandedPlan, effective_sigma, profile
+from grasp.direct import (KNOT_MARGIN, KNOTS_PER_SIGMA, NSIGMA, BandedPlan, effective_sigma,
+                          profile)
 from grasp.grids import lattice, to_coord
 from grasp.instrument import LSF, PRF
 from grasp.pixels import PixelPlan
@@ -100,7 +101,7 @@ class Smoother:
         Gaussian are interpolated from banded sums at knots this many per σ
         (`direct.BandedPlan`), 8 by default; None sums every output itself.
         Accuracy against speed: about 1e-6 of the local flux at 8 on native
-        C3K, and 2e-5 at 4, at about half the cost.
+        C3K, and 1.6e-5 at 4, at about half the cost.
 
     Attributes
     ----------
@@ -342,11 +343,12 @@ class Smoother:
             reference line, in words. ``"cutoff"``: what the working grid's
             Nyquist frequency cuts off (Gibbs ringing). ``"output"``: the
             evaluation of the outputs (the interpolation, or banded sums and
-            their knots, whose bound holds away from the end outputs; within
-            about 6 knot intervals of them it may be exceeded up to 10 times).
-            ``"total"``: their sum. ``"reading"``: how far the
-            input's reading is from the band-limited reading of the same
-            values, which is a modeling choice, not an error. ``"samples"``:
+            their knots; where the input does not reach far enough past the
+            outputs for the knots' margin, `direct.KNOT_MARGIN`, the end
+            outputs may exceed it, up to 10 times). ``"total"``: their sum.
+            ``"reading"``: how far the input's reading is from the
+            band-limited reading of the same values, which is a modeling
+            choice, not an error. ``"samples"``:
             for `Samples` outputs, how far they are from averages over pixels
             of their spacing; None for `Pixels` outputs.
 
@@ -538,10 +540,13 @@ class Smoother:
                      f"{bounds['reference']}")
         lines.append(f"  cut-off (ringing) {bounds['cutoff']:.1e}, output evaluation "
                      f"{bounds['output']:.1e}: at most {bounds['total']:.1e}")
-        if any(getattr(plan, "knots", None) is not None for plan in
-               ([part[1] for part in self.plan._parts] if self._stitched else [self.plan])):
-            lines.append("  outputs from knots: within about 6 knot intervals of the end outputs, "
-                         "up to 10 times more")
+        plans = [part[1] for part in self.plan._parts] if self._stitched else [self.plan]
+        margins = [m for plan in plans for m in (getattr(plan, "knot_margins", None) or ())]
+        if margins and min(margins) < KNOT_MARGIN:
+            lines.append(f"  the knots reach only {min(margins):.2g} of their {KNOT_MARGIN} "
+                         f"intervals past the end outputs, as far as the input covers: the "
+                         f"outputs within {KNOT_MARGIN} knot intervals of the ends may exceed "
+                         f"the bound, up to 10 times")
         if bounds["reading"]:
             lines.append(f"  the reading differs from the band-limited one by up to "
                          f"{bounds['reading']:.1e} (a modeling choice)")

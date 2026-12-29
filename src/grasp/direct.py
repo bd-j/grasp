@@ -60,13 +60,13 @@ import numpy as np
 from jax.lax.linalg import tridiagonal_solve
 from scipy.interpolate import CubicSpline
 
-from grasp.fft import FFTPlan
+from grasp.fft import FFTPlan, output_range
 from grasp.grids import midpoints, to_coord
 from grasp.instrument import CENTERED, LSF, PRF
 from grasp.resolution import CKMS
 from grasp.sampling import Pixels, Samples
 
-__all__ = ["BAND_MARGIN", "BandedPlan", "CHUNK", "KNOTS_PER_SIGMA", "MAX_FACTOR",
+__all__ = ["BAND_MARGIN", "BandedPlan", "CHUNK", "KNOTS_PER_SIGMA", "KNOT_MARGIN", "MAX_FACTOR",
            "MIN_SIGMA", "NSIGMA", "N_GL", "Profile", "SUB_FRACTION",
            "TRANSFER_BATCH", "band_reach", "banded_weights", "effective_sigma", "profile"]
 # Gaussians are cut at NSIGMA dispersions, which leaves out a tail of
@@ -95,8 +95,14 @@ MAX_FACTOR = 16
 # uniform in u = ∫ dλ/σ, and interpolated to the outputs by a not-a-knot cubic
 # spline in u (`BandedPlan`'s ``knots_per_sigma``). 8, the user's default
 # (2026-12-17), errs by about 1e-6 of the local flux on native C3K; 4 by
-# about 2e-5, at half the cost (tests/test_direct.py, test_knots_native_c3k)
+# about 1.6e-5, at half the cost (tests/test_direct.py, test_knots_native_c3k)
 KNOTS_PER_SIGMA = 8
+# the knots reach this many knot intervals past the end outputs, as far as the
+# input covers: the not-a-knot spline's end conditions err more near the end
+# knots. Measured on separated lines, the end outputs' largest error is 6.6–9.4
+# times the interior's with none, at most 1.10 times with 2, and 1.00 with 4
+# (tests/test_accuracy.py, test_bounds_hold_on_knots)
+KNOT_MARGIN = 4
 # Gauss-Legendre points per knot interval in a pixel's average of the spline
 _N_GL_KNOTS = 4
 # an LSF of any shape: its transfer function is evaluated at up to this many
@@ -509,6 +515,27 @@ def band_reach(a, b, profile, centered="output"):
     return reach.reshape(a.shape)[()]
 
 
+def _knot_end(edge, sign, limit, sigma, per_sigma, effective, centered):
+    """Where the knots end: `KNOT_MARGIN` knot intervals past an end output, or short of that.
+
+    ``edge`` is the end output's outer edge (Å) and ``sign`` the direction
+    away from the outputs (−1 below them, +1 above). The end knot's band, its
+    profile's reach widened by `BAND_MARGIN`, must lie within ``limit`` (Å),
+    the first pass's outputs; where it would not, the end knot is pulled back
+    until it does, but never inside ``edge``.
+    """
+    end = edge + sign * KNOT_MARGIN * float(sigma(np.array([edge]))[0]) / per_sigma
+    for _ in range(8):
+        band = BAND_MARGIN * band_reach(end, end, effective, centered)
+        if sign * (limit - (end + sign * band)) >= 0:
+            return end
+        # back by the overshoot; the band changes a little with the knot
+        end = limit - sign * band
+        if sign * (end - edge) <= 0:
+            return edge
+    return edge
+
+
 def _knots(lo, hi, sigma, per_sigma):
     """Knots uniform in ``u = ∫ dλ/σ`` from ``lo`` to ``hi`` (Å), at least ``per_sigma`` per σ.
 
@@ -516,7 +543,7 @@ def _knots(lo, hi, sigma, per_sigma):
     half the narrowest σ, and mapped both ways by cubic splines, so the map
     is smooth. Its exact values do not matter, only that a knot interval
     is about σ/``per_sigma`` wide everywhere. The end knots fall on ``lo``
-    and ``hi``.
+    and ``hi`` (`_knot_end` places them past the outputs).
 
     Returns
     -------
@@ -719,6 +746,10 @@ class BandedPlan:
     knots : ndarray or None
         Where the banded sums are taken (Å) when the outputs are interpolated
         from knots; None when each output is summed itself.
+    knot_margins : tuple of float or None
+        How many knot intervals the knots reach past the first and the last
+        output: `KNOT_MARGIN`, or less where the input does not cover that
+        much more; None without knots.
 
     Raises
     ------
@@ -775,12 +806,22 @@ class BandedPlan:
         # the knots are fewer: banded sums at knots uniform in u = ∫ dλ/σ, σ
         # the LSF's Gaussian as given (the outputs are smoothed by all of it),
         # then the spline (_spline_weights)
-        self.knots, self._spline = None, None
+        self.knots, self._spline, self.knot_margins = None, None, None
         if lsf and knots_per_sigma is not None and self.centers.size > 1:
             spacing = b - a if output is None else np.gradient(self.centers)
             if np.any(profile_.sigma(self.centers) > knots_per_sigma * spacing):
-                knots, to_knot, to_lam = _knots(a[0], b[-1], profile_.sigma, knots_per_sigma)
+                # KNOT_MARGIN knot intervals past the end outputs, or as far as the
+                # first pass's input covers their bands
+                x_lo, x_hi = output_range(source, kind, reach, z_range)
+                room = (np.exp(np.array([x_lo, x_hi]) / CKMS) if kind == "velocity"
+                        else np.array([x_lo, x_hi]))
+                ends = [_knot_end(edge, sign, room[i], profile_.sigma, knots_per_sigma,
+                                  effective, centered)
+                        for i, (edge, sign) in enumerate([(a[0], -1), (b[-1], 1)])]
+                knots, to_knot, to_lam = _knots(*ends, profile_.sigma, knots_per_sigma)
                 if knots.size < self.centers.size:
+                    self.knot_margins = (float(to_knot(a[0])),
+                                         float(knots.size - 1 - to_knot(b[-1])))
                     n = knots.size
                     index, out, weight = (
                         _spline_weights(n, to_knot(self.centers)) if output == "sample" else

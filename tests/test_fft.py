@@ -9,11 +9,11 @@ from jax.test_util import check_grads
 
 from grasp import kernels, reference
 from grasp import fft
-from grasp.fft import FFTPlan
+from grasp.fft import FFTPlan, output_range
 from grasp.grids import lattice
 from grasp.readings import TAPER
 from grasp.resolution import CKMS
-from grasp.sampling import Samples
+from grasp.sampling import Pixels, Samples
 from analytic import (gaussian_line, gaussian_line_gaussian, gaussian_line_gauss_hermite,
                       gaussian_line_slit, interpolation_bound)
 from testdata import load_input
@@ -664,6 +664,23 @@ def test_jit_and_vmap():
     batch = jax.jit(jax.vmap(lambda z: plan(jnp.asarray(LINE), H, z)))(jnp.array([0.0, 0.001, 0.002]))
     assert batch.shape == (3, 61)
     assert np.allclose(batch[1], plan(jnp.asarray(LINE), H, 0.001))
+
+
+@pytest.mark.parametrize("source", [
+    Samples(WAVE), Samples(WAVE, reading="cubic"),
+    Samples(np.exp((X + 0.3 * np.sin(np.arange(X.size))) / CKMS), reading="linear"),
+    Pixels(np.exp((X[0] - 1.0 + 2.0 * np.arange(X.size + 1)) / CKMS)),
+    Pixels(np.exp((X[0] - 1.0 + 2.0 * np.arange(X.size + 1)
+                   + 0.4 * np.sin(np.arange(X.size + 1))) / CKMS)),
+], ids=["bandlimited", "cubic", "linear-off", "pixels", "pixels-off"])
+def test_output_range(source):
+    """A plan accepts the outputs `output_range` gives, on a lattice or off one, and not far beyond."""
+    reach, z_range = 300.0, (0.0, 0.005)
+    lo, hi = output_range(source, "velocity", reach, z_range)
+    FFTPlan(source, np.exp(np.array([lo, hi]) / CKMS), "velocity", reach, z_range=z_range)
+    with pytest.raises(ValueError, match="does not cover"):
+        FFTPlan(source, np.exp(np.array([lo - 20.0, hi]) / CKMS), "velocity", reach,
+                z_range=z_range)
 
 
 def test_strictness():
