@@ -35,7 +35,7 @@ import numpy as np
 from scipy.special import comb, i0e
 
 __all__ = ["BETA", "OVERSAMPLE", "WIDTH", "interpolation_taps", "kernel", "kernel_transform",
-           "piecewise_weights"]
+           "piecewise_weights", "window_integral"]
 
 # the grid is OVERSAMPLE times finer than the band needs, and φ spans WIDTH of
 # its nodes
@@ -44,8 +44,9 @@ WIDTH = 13
 BETA = np.pi * np.sqrt((WIDTH / OVERSAMPLE)**2 * (OVERSAMPLE - 0.5)**2 - 0.8)
 # cells of the table of φ's cumulative moments on [-1, 1]
 _TABLE = 8192
-# the highest power of the moments tabulated: enough for the cubic spline
-_POWER = 3
+# the highest power of the moments tabulated: 3 for the cubic spline; up to 5
+# for the λ measure in `window_integral`
+_POWER = 5
 
 
 def kernel(v):
@@ -96,10 +97,18 @@ def _moments():
 
 
 _V, _M = _moments()
-_PHI = kernel(_V)
+# the cumulative moments' derivatives at the table's nodes, v^p φ, times the cell
+_D = np.stack([_V**p * kernel(_V) for p in range(_POWER + 1)]) * (2.0 / _TABLE)
 
 
-def _cumulative(v):
+def _hermite(v):
+    """The table's cell and the cubic Hermite basis at ``v`` in ``[−1, 1]``."""
+    i = np.clip(np.floor((v + 1) * (_TABLE / 2)).astype(int), 0, _TABLE - 1)
+    t = (v - _V[i]) * (_TABLE / 2)
+    return i, ((1 + 2 * t) * (1 - t)**2, t * (1 - t)**2, t * t * (3 - 2 * t), t * t * (t - 1))
+
+
+def _cumulative(v, power=3):
     """φ's cumulative moments at ``v`` in ``[−1, 1]``, by cubic Hermite interpolation of the table.
 
     The derivatives at the table's nodes are exact (``v^p φ``), so the
@@ -107,16 +116,41 @@ def _cumulative(v):
 
     Returns
     -------
-    m : ndarray of shape ``(_POWER + 1,) + v.shape``
+    m : ndarray of shape ``(power + 1,) + v.shape``
+        The moments of powers 0 to ``power`` (at most `_POWER`).
     """
-    h = 2.0 / _TABLE
-    i = np.clip(np.floor((v + 1) / h).astype(int), 0, _TABLE - 1)
-    t = (v - _V[i]) / h
-    h00, h10 = (1 + 2 * t) * (1 - t)**2, t * (1 - t)**2
-    h01, h11 = t * t * (3 - 2 * t), t * t * (t - 1)
-    return np.stack([h00 * _M[p, i] + h10 * h * _V[i]**p * _PHI[i]
-                     + h01 * _M[p, i + 1] + h11 * h * _V[i + 1]**p * _PHI[i + 1]
-                     for p in range(_POWER + 1)])
+    i, (h00, h10, h01, h11) = _hermite(v)
+    return np.stack([h00 * _M[p, i] + h10 * _D[p, i] + h01 * _M[p, i + 1] + h11 * _D[p, i + 1]
+                     for p in range(power + 1)])
+
+
+def window_integral(lo, hi, coefficients=(1.0,)):
+    """``∫ φ(u) Σ_n c_n u^n du`` from ``lo`` to ``hi``, from φ's tabulated moments.
+
+    Exact to about 1e-13, as `_cumulative` is. Segment sums of the
+    Kaiser-Bessel interpolant use it to integrate φ over each pixel
+    (`pixels.pixel_weights`).
+
+    Parameters
+    ----------
+    lo, hi : ndarray
+        Limits in units of φ's half-width, ``−1 ≤ lo ≤ hi ≤ 1``.
+    coefficients : sequence of float
+        The polynomial's coefficients ``c_n``, n = 0 to at most `_POWER`.
+
+    Returns
+    -------
+    integral : ndarray
+    """
+    if len(coefficients) > _POWER + 1:
+        raise ValueError(f"at most {_POWER + 1} coefficients")
+    (ia, (a00, a10, a01, a11)), (ib, (b00, b10, b01, b11)) = _hermite(lo), _hermite(hi)
+    out = 0.0
+    for p, c in enumerate(coefficients):
+        M, D = _M[p], _D[p]
+        out = out + c * (b00 * M[ib] + b10 * D[ib] + b01 * M[ib + 1] + b11 * D[ib + 1]
+                         - a00 * M[ia] - a10 * D[ia] - a01 * M[ia + 1] - a11 * D[ia + 1])
+    return out
 
 
 def piecewise_weights(t, a, delta, degree):
@@ -135,7 +169,12 @@ def piecewise_weights(t, a, delta, degree):
       ``r_s w[0] + r_{s+1} w[1] + M_s w[2] + M_{s+1} w[3]``.
 
     Each weight combines φ's moments over the overlap, differences of its
-    tabulated cumulative moments, exact to about 1e-13.
+    tabulated cumulative moments, exact to about 1e-13. A node's window
+    covers ``u`` from ``mδ − a`` to ``mδ + a``, so the cumulative moments at
+    a piece's end ``t_k``, ``C((mδ − t_k)/a)``, vary only for the nodes
+    within ``a`` of it: they are 0 to its left and φ's whole moments to its
+    right. They are computed once for each end and those nodes, and shared
+    by the two pieces that meet there.
 
     Parameters
     ----------
@@ -159,21 +198,36 @@ def piecewise_weights(t, a, delta, degree):
     if degree not in (0, 1, 3):
         raise ValueError(f"degree must be 0, 1 or 3, not {degree!r}")
     ta, tb = t[:-1], t[1:]
-    first = np.ceil((ta - a) / delta).astype(int)
+    # the first node each end's window reaches (for the pieces' starts, the first
+    # node each piece reaches), and how many nodes a piece reaches at most
+    start = np.ceil((t - a) / delta).astype(int)
+    first = start[:-1]
     width = int(np.max(np.floor((tb + a) / delta).astype(int) - first)) + 1
+    # C((mδ − t_k)/a) at each end, for its nodes m = start[k] + j, j = 0 to `reach` − 1,
+    # behind a column of zeros for the nodes left of them; the last column is
+    # already φ's whole moments, as are the nodes right of it
+    reach = int(np.ceil(2 * a / delta)) + 1
+    v = ((start[:, None] + np.arange(reach)) * delta - t[:, None]) / a
+    C = np.concatenate([np.zeros((degree + 1, t.size, 1)),
+                        _cumulative(np.clip(v, -1.0, 1.0), degree)], axis=2)
+    C = C.reshape(degree + 1, -1)   # end k's column j at k (reach + 1) + j
     w = [np.empty((ta.size, width)) for _ in range({0: 1, 1: 2, 3: 4}[degree])]
     k = np.arange(width)
     # in chunks of pieces, to bound memory
-    for s in range(0, ta.size, 1 << 16):
-        sl = slice(s, s + (1 << 16))
+    for s in range(0, ta.size, 1 << 14):
+        sl = slice(s, s + (1 << 14))
+        row = np.arange(ta.size)[sl, None] * (reach + 1)
         hs = (tb - ta)[sl, None]
-        d = (first[sl, None] + k) * delta - ta[sl, None]   # node, from the piece's start
-        # the overlap of the piece with the node's window, as p = u − t[s], and as v = (mδ − u)/a
-        p0 = np.clip(d - a, 0, hs)
-        p1 = np.clip(d + a, 0, hs)
-        F = _cumulative((d - p0) / a) - _cumulative((d - p1) / a)
+        m = first[sl, None] + k
+        d = m * delta - ta[sl, None]   # node, from the piece's start
+        # F_j = ∫ v^j φ(v) dv over the piece's overlap with the node's window, in
+        # v = (mδ − u)/a: C at the piece's start less C at its end
+        lo = row + np.clip(m - start[:-1][sl, None] + 1, 0, reach)
+        hi = row + reach + 1 + np.clip(m - start[1:][sl, None] + 1, 0, reach)
+        F = np.take(C, lo, axis=1) - np.take(C, hi, axis=1)
         # P_n = ∫ p^n φ((d − p)/a) dp = a Σ_j C(n, j) d^(n−j) (−a)^j F_j over the overlap
-        P = [a * sum(comb(n, j) * d**(n - j) * (-a)**j * F[j] for j in range(n + 1))
+        dn = [np.ones_like(d), d, d * d, d * d * d][:degree + 1]
+        P = [a * sum(comb(n, j) * (-a)**j * dn[n - j] * F[j] for j in range(n + 1))
              for n in range(degree + 1)]
         match degree:
             case 0:

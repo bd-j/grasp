@@ -15,8 +15,9 @@
   2. **Segment sums.** Otherwise, the smoothed spectrum on the plan's
      upsampled grid (`FFTPlan.fine`) is integrated over each pixel, as the
      interpolant the plan uses: linear, the cubic B-spline, or the
-     Kaiser-Bessel interpolant of the band-limited spectrum. The weights
-     are static and applied with `jax.ops.segment_sum`.
+     Kaiser-Bessel interpolant of the band-limited spectrum (whose window
+     is integrated from its tabulated moments). The weights are static and
+     applied with `jax.ops.segment_sum`.
 
 - for `Samples`, the smoothed spectrum at the given wavelengths, not
   averaged.
@@ -25,9 +26,12 @@ The pixel's top-hat is never applied as a separate ``sinc`` pass: that was
 slower than segment sums (smooth), so ``sinc`` is used only when fused.
 """
 
+from math import factorial
+
 import jax
 import numpy as np
 
+from grasp import spreading
 from grasp.fft import FFTPlan, interpolation_taps
 from grasp.grids import midpoints, to_coord
 from grasp.kernels import tophat_transfer
@@ -40,9 +44,8 @@ __all__ = ["PixelPlan", "WIDTH_RTOL", "mean_position", "pixel_weights"]
 # mean are one top-hat, fused into the kernels' product
 WIDTH_RTOL = 1e-6
 # Gauss-Legendre points per grid step in a pixel's average: 2 integrate the
-# linear and cubic interpolants exactly (with a constant measure); the
-# Kaiser-Bessel interpolant, smooth but not a polynomial, takes 4
-_N_GL = {"linear": 2, "cubic": 2, "bandlimited": 4}
+# linear and cubic interpolants exactly (with a constant measure)
+_N_GL = 2
 
 
 def mean_position(x_edges, kind):
@@ -67,12 +70,14 @@ def pixel_weights(x0, step, x_edges, kind, interpolation):
     The function is given by its interpolant's coefficients at
     ``x0 + step * k`` (`fft.FFTPlan.fine`): its values for linear
     interpolation, its cubic B-spline's coefficients, or its Kaiser-Bessel
-    coefficients. Each pixel's average is ``∫ f dλ / Δλ``. Each grid step
-    that overlaps a pixel is integrated over the overlap by Gauss-Legendre
-    quadrature with the λ measure ``dλ/dx``: 2 points, exact for a cubic
-    when the measure is constant (``kind="wavelength"``) and within
-    ~(step/c)⁴ when it is ``λ/c`` (``kind="velocity"``), or 4 for the
-    Kaiser-Bessel interpolant.
+    coefficients. Each pixel's average is ``∫ f dλ / Δλ``. For the linear
+    and cubic interpolants, each grid step that overlaps a pixel is
+    integrated over the overlap by Gauss-Legendre quadrature with the λ
+    measure ``dλ/dx``: 2 points, exact for a cubic when the measure is
+    constant (``kind="wavelength"``) and within ~(step/c)⁴ when it is
+    ``λ/c`` (``kind="velocity"``). For the Kaiser-Bessel interpolant, each
+    node's window is integrated over the pixel from its tabulated moments
+    (`_kaiser_bessel_weights`), to about 1e-13.
 
     Parameters
     ----------
@@ -94,6 +99,8 @@ def pixel_weights(x0, step, x_edges, kind, interpolation):
         coefficients, to φ̂(0)/step), so its average is
         ``Σ weight * f[node]`` over its entries.
     """
+    if interpolation == "bandlimited":
+        return _kaiser_bessel_weights(x0, step, x_edges, kind)
     a, b = x_edges[:-1], x_edges[1:]
     # the grid steps [x0 + j step, x0 + (j + 1) step] that overlap each pixel
     first = np.floor((a - x0) / step).astype(int)
@@ -106,7 +113,7 @@ def pixel_weights(x0, step, x_edges, kind, interpolation):
     # Gauss-Legendre on each overlap, with the λ measure dλ/dx (up to a factor
     # per pixel, which the normalization removes), spread over the nodes the
     # interpolant reads in that step
-    g, wg = np.polynomial.legendre.leggauss(_N_GL[interpolation])
+    g, wg = np.polynomial.legendre.leggauss(_N_GL)
     mid, half = 0.5 * (hi + lo), 0.5 * (hi - lo)
     offsets, _ = interpolation_taps(0.0, interpolation)
     weight = np.zeros((pixel.size, offsets.size))
@@ -123,6 +130,44 @@ def pixel_weights(x0, step, x_edges, kind, interpolation):
     # one weight per pixel and node: the overlaps of a pixel share nodes
     key, inverse = np.unique(pixel_w * (node.max() + 1) + node, return_inverse=True)
     return key % (node.max() + 1), key // (node.max() + 1), np.bincount(inverse, weights=weight)
+
+
+def _kaiser_bessel_weights(x0, step, x_edges, kind):
+    """`pixel_weights` for the Kaiser-Bessel interpolant, from its window's moments.
+
+    The interpolant is ``Σ_m c_m φ((x − x_m)/A)``, with ``A = WIDTH step / 2``
+    the window's half-width (`spreading`). So node m's weight in a pixel
+    ``[a, b]`` is ``∫ φ((x − x_m)/A) dλ / Δλ`` over the pixel: in λ,
+    ``A ∫ φ(u) du`` over the window's overlap with the pixel, from φ's
+    tabulated cumulative moments (`spreading.window_integral`). In velocity
+    the λ measure is ``e^((x − a)/c)``, which over the window is
+    ``e^((x_m − a)/c) e^(u A/c)``; the second factor is expanded in powers
+    of ``u A/c``, which is at most ``A/c``, until the next term is below
+    1e-16. Each pixel and node has one weight, and every node whose window
+    reaches the pixel has one.
+    """
+    a, b = x_edges[:-1], x_edges[1:]
+    half = spreading.WIDTH * step / 2
+    # the nodes whose window reaches each pixel
+    first = np.ceil((a - half - x0) / step).astype(int)
+    count = np.floor((b + half - x0) / step).astype(int) - first + 1
+    pixel = np.repeat(np.arange(a.size), count)
+    node = first[pixel] + np.arange(pixel.size) - np.repeat(np.cumsum(count) - count, count)
+    x_node = x0 + node * step
+    # each window's overlap with its pixel, in units of the half-width
+    lo = np.clip((a[pixel] - x_node) / half, -1.0, 1.0)
+    hi = np.clip((b[pixel] - x_node) / half, -1.0, 1.0)
+    if kind == "wavelength":
+        return node, pixel, half * spreading.window_integral(lo, hi) / (b - a)[pixel]
+    # e^(u r), r = A/c, to the first power whose next term is below 1e-16
+    r = half / CKMS
+    n = next((n for n in range(6) if r**(n + 1) / factorial(n + 1) < 1e-16), None)
+    if n is None:
+        raise ValueError(f"the Kaiser-Bessel window spans {2 * half:.4g} km/s, too wide for "
+                         "segment sums in velocity")
+    integral = spreading.window_integral(lo, hi, [r**k / factorial(k) for k in range(n + 1)])
+    weight = half * np.exp((x_node - a[pixel]) / CKMS) * integral
+    return node, pixel, weight / (CKMS * np.expm1((b - a) / CKMS))[pixel]
 
 
 class PixelPlan:

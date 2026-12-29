@@ -365,7 +365,8 @@ An LSF or PRF whose width varies with λ (`LSF(sigma_lambda=...)`,
    Gaussian factor spans `MIN_SIGMA` = 1.5 grid steps, whatever K is; `K ⊗ G`
    is evaluated by inverting the product of their transfer functions. The
    outer part averages it over each output pixel in λ, by Gauss-Legendre
-   quadrature on sub-intervals no wider than σ/2, or takes it at one point:
+   quadrature, 8 points on each sub-interval no wider than σ (whose error
+   on a Gaussian is about 3e-17), or takes it at one point:
    for `Samples` outputs, and for a PRF, at each pixel's midpoint in λ.
    Output-centered weights are normalized to sum to 1 for each output.
 

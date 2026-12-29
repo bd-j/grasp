@@ -147,6 +147,23 @@ manual.
   line exactly from its values; for the other two interpolations the result
   is the same.
 
+## Banded sums
+
+- **The pixel average's sub-intervals are one σ wide.** smooth averaged an
+  LSF's weights over each pixel by 8 Gauss-Legendre points on sub-intervals
+  no wider than half the LSF's σ, as its truths do; grasp's are one σ wide
+  (`direct.SUB_FRACTION`). *Why:* Gauss-Legendre's error on a Gaussian with
+  8 points over one σ is about 3e-17 of its peak, and the weights agree
+  with the half-σ ones to 1e-17; the build is 1.5 times faster at 10⁶
+  samples (`doc/benchmarks.md`).
+
+- **A PRF's weights sum over frequencies by Horner's rule.** smooth took one
+  complex exponential per node and frequency in inverting `H_K H_G`; grasp
+  takes one per node and evaluates the sum, a polynomial in
+  `e^{2πiΔν t}`, by Horner's rule. The weights agree to 1e-17. *Why:* the
+  build is 4–5 times faster, and needs no array over nodes and
+  frequencies.
+
 ## Kernels
 
 - **The masked fiber.** smooth documented a fiber image clipped by a slit

@@ -11,8 +11,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from jax.test_util import check_grads
+from scipy.integrate import quad
 
-from grasp import kernels, pixels
+from grasp import kernels, pixels, spreading
 from grasp.fft import FFTPlan, interpolation_taps
 from grasp.grids import midpoints, to_coord
 from grasp.pixels import PixelPlan, mean_position, pixel_weights
@@ -59,10 +60,9 @@ def test_weights_integrate_the_interpolant(interpolation):
 
     Piecewise-linear through the values ``y``, or the cubic B-spline or
     Kaiser-Bessel window whose coefficients they are (`fft.FFTPlan.fine`),
-    against a dense trapezoid. The Kaiser-Bessel interpolant is not a
-    polynomial, so its 4 Gauss-Legendre points per step are not exact, but
-    agree to within the trapezoid's own error. Measured: 6.3e-8 (linear),
-    8.8e-9 (cubic) and 8.2e-9 (band-limited).
+    against a dense trapezoid, to within the trapezoid's own error.
+    Measured: 6.2e-8 (linear), 8.8e-9 (cubic) and 7.6e-9 (band-limited);
+    `test_kaiser_bessel_weights` checks the last more closely.
     """
     rng = np.random.default_rng(2)
     x0, step = 0.0, 0.25
@@ -78,6 +78,42 @@ def test_weights_integrate_the_interpolant(interpolation):
         offsets, w = interpolation_taps(t - j, interpolation)
         f = np.sum(w * y[j[:, None] + offsets], axis=-1)
         assert out[p] == pytest.approx(np.trapezoid(f, x) / (b - a), abs=1e-7)
+
+
+@pytest.mark.filterwarnings("ignore::scipy.integrate.IntegrationWarning")
+@pytest.mark.parametrize("kind, x0, step", [("wavelength", 0.0, 0.25),
+                                          ("velocity", CKMS * np.log(5000.0), 150.0)])
+def test_kaiser_bessel_weights(kind, x0, step):
+    """The Kaiser-Bessel interpolant's segment sums are its exact λ-average over each pixel.
+
+    The window is integrated over each pixel from its tabulated moments,
+    with the λ measure ``e^((x − a)/c)`` in velocity expanded over the
+    window (`pixels._kaiser_bessel_weights`), against adaptive quadrature
+    of the interpolant (which warns of rounding at 1e-13 in velocity).
+    Measured: 4.2e-14 (λ), 1.9e-13 (velocity, a step of 150 km/s, so the
+    window spans 1950 km/s). Gauss-Legendre at 4 points per step, as
+    before, erred by 1.2e-8 and 8.5e-9.
+    """
+    rng = np.random.default_rng(5)
+    span = 200 * step
+    y = rng.normal(size=240)
+    x_edges = np.sort(x0 + rng.uniform(20 * step, span - 20 * step, 11))
+    node, pixel, weight = pixel_weights(x0, step, x_edges, kind, "bandlimited")
+    out = np.bincount(pixel, weights=weight * y[node])
+    half = spreading.WIDTH * step / 2
+
+    def interpolant(x):
+        m = np.arange(int((x - x0 - half) / step) - 1, int((x - x0 + half) / step) + 2)
+        return np.sum(y[m] * spreading.kernel((x - x0 - m * step) / half))
+
+    for p, (a, b) in enumerate(zip(x_edges[:-1], x_edges[1:])):
+        measure = ((lambda x: np.exp((x - a) / CKMS)) if kind == "velocity"
+                   else (lambda x: 1.0))
+        # in the offset from a, which large coordinates in velocity would round
+        total = quad(lambda u: interpolant(a + u) * measure(a + u), 0, b - a, limit=400,
+                     epsabs=1e-13, epsrel=1e-13)[0]
+        norm = CKMS * np.expm1((b - a) / CKMS) if kind == "velocity" else b - a
+        assert out[p] == pytest.approx(total / norm, abs=1e-12)
 
 
 @pytest.mark.parametrize("interpolation, upsample", SETTINGS)
