@@ -290,6 +290,9 @@ class FFTPlan:
         Whether that reading is band-limited.
     on_lattice : bool
         Whether the input is read on a lattice (else by spreading).
+    h : float
+        The values' spacing in coordinate units: their lattice's step, or,
+        off a lattice, their median spacing.
     dx : float
         Working-grid step in coordinate units.
     x0 : float
@@ -366,7 +369,7 @@ class FFTPlan:
         # times finer than the values' spacing for the others
         m = 1 if bandlimited else OVERSAMPLE_IN
         dx = h / m
-        self.dx, self._h, self._m = dx, h, m
+        self.dx, self.h, self._m = dx, h, m
 
         # the output evaluation: by default exact for band-limited readings, the
         # cubic from h/UPSAMPLE for the others (PLAN.md D6)
@@ -629,7 +632,7 @@ class FFTPlan:
 
         # redshift: the window starts at value `start` (a slice), and a
         # fraction p of a value's spacing after it (a phase ramp)
-        h, m = self._h, self._m
+        h, m = self.h, self._m
         a = (self.x0 - shift - self._origin) / h
         start = jnp.floor(a)
         p = a - start
