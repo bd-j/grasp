@@ -229,11 +229,16 @@ assert np.allclose(with_prf(flux), with_lsf(flux), rtol=1e-10)
 A measured PRF, given as a table, is `PRF.from_table(t, k, sigma)`; see
 [`lsf_and_prf.md`](lsf_and_prf.md). An LSF of another shape is given the same
 way, as a kernel K convolved with a Gaussian G. A fiber-fed spectrograph whose
-fiber image is clipped by a slit mask, blurred by its optics:
+fiber image, of radius 0.15 Å, is clipped by a slit mask of half-width 0.1 Å,
+and blurred by optics much sharper than the image. A blur this narrow leaves
+the mask's transfer function large out to high frequencies, and its quadrature
+then takes more nodes than the default 128 ([`kernels.md`](kernels.md), Masked
+fiber):
 
 ```python
-fiber = LSF(sigma_lambda=0.05,                                      # the optics' blur, Å
-            transfer=lambda nu, lam: kernels.masked_fiber_transfer(nu, 0.15, 0.1),
+fiber = LSF(sigma_lambda=0.01,                                      # the optics' blur, Å
+            transfer=lambda nu, lam: kernels.masked_fiber_transfer(nu, 0.15, 0.1,
+                                                                   n_nodes=256),
             reach=lambda lam: np.full(np.shape(lam), 0.1))           # the mask's half-width
 masked = Smoother(Samples(star["wave"]), Pixels(np.arange(6530.0, 6600.0, 0.1)), lsf=fiber)
 flux_fiber = masked(jnp.asarray(star["flux"]))
