@@ -27,6 +27,7 @@ __all__ = ["gaussian_profile", "gaussian_transfer", "tophat_profile", "tophat_tr
            "gauss_hermite_mean", "projected_circle_profile",
            "projected_circle_transfer", "fiber_transfer", "masked_fiber_profile",
            "masked_fiber_transfer", "slit_profile", "slit_transfer", "slit_mean",
+           "slit_moffat_profile", "slit_moffat_transfer", "slit_moffat_mean",
            "generalized_gaussian_profile", "moffat_profile",
            "sampled_transfer",
            "FIBER_SIGMA_OVER_RADIUS", "FIBER_FWHM_OVER_RADIUS"]
@@ -383,6 +384,18 @@ def fiber_transfer(nu, fwhm):
             * gaussian_transfer(nu, FIBER_SIGMA_OVER_RADIUS * radius))
 
 
+def _legendre(lo, hi, n_nodes):
+    """Gauss-Legendre nodes and weights on ``[lo, hi]``, along a new last axis.
+
+    ``lo`` and ``hi`` broadcast, so each interval of an array of them gets its
+    own ``n_nodes`` nodes (static); ``Σ w f(x)`` is then ``∫ f`` over each.
+    """
+    g, w = np.polynomial.legendre.leggauss(n_nodes)
+    half = 0.5 * (jnp.asarray(hi) - jnp.asarray(lo))[..., None]
+    mid = 0.5 * (jnp.asarray(hi) + jnp.asarray(lo))[..., None]
+    return mid + half * g, half * w
+
+
 def _masked(radius, half_width):
     """The mask's angle ``θ_a = arcsin(a/r)`` and the area of the half-ellipse it keeps.
 
@@ -460,11 +473,10 @@ def masked_fiber_transfer(nu, radius, half_width, n_nodes=128):
     H : array
     """
     theta_a, area = _masked(radius, half_width)
-    g, w = np.polynomial.legendre.leggauss(n_nodes)
     # the quadrature runs along a new last axis; the widths broadcast with nu
-    theta = jnp.asarray(theta_a)[..., None] * g
+    theta, w = _legendre(-theta_a, theta_a, n_nodes)
     u = 2 * jnp.pi * jnp.asarray(nu)[..., None] * jnp.asarray(radius)[..., None]
-    integral = theta_a * jnp.sum(w * jnp.cos(theta)**2 * jnp.cos(u * jnp.sin(theta)), axis=-1)
+    integral = jnp.sum(w * jnp.cos(theta)**2 * jnp.cos(u * jnp.sin(theta)), axis=-1)
     return 2 * integral / (jnp.pi * area)
 
 
@@ -595,6 +607,129 @@ def slit_mean(sigma, half_width, offset=0.0):
     lo, hi = -half_width - offset, half_width - offset
     return offset + sigma**2 * ((gaussian_profile(lo, sigma) - gaussian_profile(hi, sigma))
                                 / _slit_area(sigma, half_width, offset))
+
+
+def _moffat_alpha(fwhm, beta):
+    """The scale α of a Moffat ``(1 + r²/α²)^-β`` of the given FWHM: ``fwhm / (2 √(2^(1/β) − 1))``."""
+    return fwhm / (2 * jnp.sqrt(2**(1 / beta) - 1))
+
+
+def _slit_moffat_points(fwhm, beta, half_width, offset, n_nodes):
+    """Moffat seeing clipped by a slit, as point masses: nodes ``t_k``, weights ``c_k`` (Σ = 1), and the area.
+
+    The seeing summed along the slit is ``P(t) = (1 + (t − s)²/α²)^−(β−½)``.
+    Its poles at ``t = s ± iα`` lie close to the slit when the seeing is
+    narrow, where Gauss-Legendre quadrature in t converges slowly. With
+    ``t − s = α sinh ξ``, ``P dt = α cosh^(2−2β) ξ dξ``, whose singularities
+    lie at ``ξ = ±iπ/2`` whatever α, over an interval that grows only as
+    ``ln(a/α)``: the quadrature runs in ξ, between the slit's edges. The
+    weights are the quadrature's masses, normalized; the area is ``∫ P dt``
+    over the slit, which normalizes the profile.
+    """
+    alpha = _moffat_alpha(fwhm, beta)
+    xi, w = _legendre(jnp.arcsinh((-half_width - offset) / alpha),
+                      jnp.arcsinh((half_width - offset) / alpha), n_nodes)
+    # the quadrature's nodes run along a new last axis; the widths broadcast
+    alpha, beta, offset = (jnp.asarray(x)[..., None] for x in (alpha, beta, offset))
+    mass = w * alpha * jnp.cosh(xi)**(2 - 2 * beta)
+    area = jnp.sum(mass, axis=-1)
+    return offset + alpha * jnp.sinh(xi), mass / area[..., None], area
+
+
+def slit_moffat_profile(t, fwhm, beta, half_width, offset=0.0, n_nodes=128):
+    """A point source's Moffat seeing profile clipped by a slit, of unit area.
+
+    Moffat seeing ``(1 + r²/α²)^-β``, summed along the slit, is a Moffat of
+    index ``β − ½`` with the same α, ``(1 + (t − s)²/α²)^−(β−½)``. As for
+    `slit_profile`, it is centered on the source, at ``offset`` s from the
+    slit's center, kept for ``|t| ≤ a`` and renormalized to unit area, with
+    ``t`` measured from the slit's center (doc/kernels.md). The sum along
+    the slit is exact when the extraction sums the slit's whole length. The
+    area comes from the quadrature of `slit_moffat_transfer`.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the slit's center.
+    fwhm : float
+        FWHM of the seeing (its radial profile's), in the units of ``t``.
+    beta : float
+        The seeing's Moffat index β, greater than 1; ``β → ∞`` is a Gaussian
+        of the same FWHM.
+    half_width : float
+        Half-width ``a`` of the slit, in the units of ``t``.
+    offset : float, optional
+        Offset s of the source from the slit's center, positive toward
+        positive t.
+    n_nodes : int, optional
+        Gauss-Legendre nodes for the area (static).
+
+    Returns
+    -------
+    K : array
+        Zero for ``|t| > a``.
+    """
+    alpha = _moffat_alpha(fwhm, beta)
+    _, _, area = _slit_moffat_points(fwhm, beta, half_width, offset, n_nodes)
+    inside = jnp.abs(t) <= half_width
+    return jnp.where(inside, (1 + ((t - offset) / alpha)**2)**(0.5 - beta), 0.0) / area
+
+
+def slit_moffat_transfer(nu, fwhm, beta, half_width, offset=0.0, n_nodes=128):
+    """Fourier transform of `slit_moffat_profile`, by Gauss-Legendre quadrature.
+
+    The clipped Moffat has no closed-form transform. With ``t − s = α sinh ξ``
+    the profile becomes ``α cosh^(2−2β) ξ``, whose singularities lie at
+    ``ξ = ±iπ/2`` however narrow the seeing, and::
+
+        H(ν) = Σ_k c_k exp(−2πiν t_k),   t_k = s + α sinh ξ_k,
+
+    with ``ξ_k`` the Gauss-Legendre nodes between the slit's edges and
+    ``c_k`` their masses, normalized, so ``H(0) = 1`` exactly. The integrand
+    oscillates ``2νa`` times across the slit, and the default 128 nodes give
+    H to 1e-14 up to 20 oscillations and 1e-11 up to 30, for seeing from much
+    narrower than the slit to much broader (tested; doc/kernels.md). JAX throughout,
+    so differentiable in ``fwhm``, ``beta``, ``half_width`` and ``offset``.
+    Complex, as the kernel is asymmetric when ``s ≠ 0``; its mean is
+    `slit_moffat_mean`.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of the widths.
+    fwhm, beta, half_width, offset : float
+        As for `slit_moffat_profile`.
+    n_nodes : int, optional
+        Gauss-Legendre nodes across the slit (static).
+
+    Returns
+    -------
+    H : complex array
+    """
+    t, c, _ = _slit_moffat_points(fwhm, beta, half_width, offset, n_nodes)
+    return jnp.sum(c * jnp.exp(-2j * jnp.pi * jnp.asarray(nu)[..., None] * t), axis=-1)
+
+
+def slit_moffat_mean(fwhm, beta, half_width, offset=0.0, n_nodes=128):
+    """Mean of `slit_moffat_profile`, by the quadrature of `slit_moffat_transfer`.
+
+    It lies between 0 (seeing much broader than the slit) and s (a slit much
+    wider than the seeing). A plan's line restoration needs it
+    (`fft.FFTPlan`, ``mean=``).
+
+    Parameters
+    ----------
+    fwhm, beta, half_width, offset : float
+        As for `slit_moffat_profile`.
+    n_nodes : int, optional
+        Gauss-Legendre nodes across the slit (static).
+
+    Returns
+    -------
+    mean : float
+    """
+    t, c, _ = _slit_moffat_points(fwhm, beta, half_width, offset, n_nodes)
+    return jnp.sum(c * t, axis=-1)
 
 
 def generalized_gaussian_profile(t, fwhm, beta):

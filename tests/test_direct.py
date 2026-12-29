@@ -281,14 +281,16 @@ def tone_kernels(fwhm):
     Gaussian and the Moffat have no closed-form transfer function, so they
     are their sampled kernels (`kernels.sampled_transfer`), at 0.01 and 0.02
     steps. The slit is ``fwhm`` wide (a filled slit's FWHM), with seeing of
-    FWHM 0.6 of that, from a source a quarter of its width off center: an
-    asymmetric kernel, with a complex transfer function.
+    FWHM 0.6 of that, Gaussian or Moffat (β = 2.5), from a source a quarter
+    of its width off center: an asymmetric kernel, with a complex transfer
+    function.
     """
     rot = fwhm / unit_fwhm(lambda t: float(kernels.rotation_profile(t, 1.0, 0.6)), 0.9999)
     zeta = fwhm / unit_fwhm(lambda t: float(kernels.macroturbulence_profile(t, 1.0)), 5.0)
     circle = fwhm / np.sqrt(3)
     fiber = fwhm / kernels.FIBER_FWHM_OVER_RADIUS
     slit = (0.6 * fwhm / SIGMA_TO_FWHM, fwhm / 2, fwhm / 4)       # σ, a and s
+    slit_moffat = (0.6 * fwhm, 2.5, fwhm / 2, fwhm / 4)           # FWHM, β, a and s
     out = [
         ("gaussian", lambda nu: kernels.gaussian_transfer(nu, fwhm / SIGMA_TO_FWHM),
          8 * fwhm / SIGMA_TO_FWHM, lambda t: kernels.gaussian_profile(t, fwhm / SIGMA_TO_FWHM)),
@@ -304,6 +306,8 @@ def tone_kernels(fwhm):
          fiber * (1 + 8 * kernels.FIBER_SIGMA_OVER_RADIUS), None),
         ("slit, off center", lambda nu: kernels.slit_transfer(nu, *slit), fwhm / 2,
          lambda t: kernels.slit_profile(t, *slit)),
+        ("Moffat slit, off center", lambda nu: kernels.slit_moffat_transfer(nu, *slit_moffat),
+         fwhm / 2, lambda t: kernels.slit_moffat_profile(t, *slit_moffat)),
     ]
     for name, profile, half, dt in [
             ("generalized gaussian", lambda t: kernels.generalized_gaussian_profile(t, fwhm, 2.4174),
@@ -325,13 +329,13 @@ def test_kernel_tones(fwhm):
     random positions between the nodes (doc/lsf_and_prf.md, whose
     tables these reproduce). The truth is ``H_K(ν) H_G(ν)`` times the tone.
     With G of σ = 1.5 steps (`MIN_SIGMA`), by `banded_weights`, measured:
-    ≤ 3.2e-11 up to 0.3 cycles per step (the off-center slit; 1.6e-11 for
-    the symmetric kernels), and ≤ 3.2e-6 at 0.45 and Nyquist, below the
-    bare Gaussian's 1.5e-5. The slit's complex transfer function checks the
-    weights' orientation for an asymmetric kernel. Alone, sampled straight
-    at the nodes at FWHM = 10 steps, the macroturbulence, rotation,
-    projected circle, off-center slit and top-hat err by up to 2.1e-3,
-    1.2e-2, 2.3e-2, 4.9e-2 and 8.5e-2.
+    ≤ 3.2e-11 up to 0.3 cycles per step (the off-center slits, Gaussian and
+    Moffat; 1.6e-11 for the symmetric kernels), and ≤ 3.2e-6 at 0.45 and
+    Nyquist, below the bare Gaussian's 1.5e-5. The slits' complex transfer
+    functions check the weights' orientation for an asymmetric kernel.
+    Alone, sampled straight at the nodes at FWHM = 10 steps, the
+    macroturbulence, rotation, projected circle, off-center slit and top-hat
+    err by up to 2.1e-3, 1.2e-2, 2.3e-2, 4.9e-2 and 8.5e-2.
     """
     rng = np.random.default_rng(3)
     x = np.arange(4000.0)
