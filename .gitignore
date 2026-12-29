@@ -17,3 +17,6 @@ tests/timing_results/
 
 # Local copies of the papers summarized in doc/references.md (publisher PDFs, not redistributable)
 doc/references/
+
+# Editor settings, per user
+.vscode/

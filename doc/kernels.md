@@ -93,7 +93,7 @@ profiles have unit area. Top row: the physical kernels the `Smoother`
 names, with the Gauss-Hermite series at h₃ = 0.1, h₄ = −0.05 and rotation at
 ε = 0.6. Middle row: instrumental kernels with closed-form transfer
 functions; the masked fiber is clipped at a = 2r/3 and convolved with a
-Gaussian of σ_G = r/3, for a fiber image of radius r. Bottom row: two
+Gaussian of σ_G = r/15, for a fiber image of radius r. Bottom row: two
 measured LSF shapes with no closed-form transfer function, used as samples:
 Robertson's (2017) fit to AAOmega's LSF, and NGSL's Moffat, truncated at
 11.6 FWHM.*
@@ -114,9 +114,9 @@ smoothed spectrum oscillates around sharp features, as a truncated Fourier
 series does (Gibbs ringing; [`methods.md`](methods.md)). There are three
 kinds of shape:
 
-- **Sharp edges:** the top-hat, rotation and the projected circle. Their
-  transforms fall slowly, as `ν⁻¹` (a step at the edge) or `ν^(−3/2)` (an
-  infinite slope), so a bare kernel rings. A Gaussian factor in the
+- **Sharp edges:** the top-hat, rotation, the projected circle and the
+  masked fiber. Their transforms fall slowly, as `ν⁻¹` (a step at the
+  edge) or `ν^(−3/2)` (an infinite slope), so a bare kernel rings. A Gaussian factor in the
   product damps the transform above the Nyquist frequency, and the ringing
   with it; the fiber LSF and the masked fiber ⊗ G are such products.
   Robertson's fiber LSF and the generalized Gaussian with β > 2 have flatter
@@ -127,6 +127,49 @@ kinds of shape:
 
 - **Heavy wings:** the Moffat, whose wings fall as a power law out to its
   truncation.
+
+**Which kernels are band-limited.** None of the kernels with a closed form
+is band-limited: no transfer function in `grasp.kernels` is zero above some
+frequency. What differs from kernel to kernel is how fast it falls:
+
+- **Kernels of finite extent** cannot be band-limited, since a function that
+  is zero outside an interval has a transform that is zero over no interval.
+  A step at the edge makes the transform fall as `ν⁻¹`: the top-hat, the
+  masked fiber whose mask clips the image (`a < r`), and the truncated
+  Moffat, whose step at its cutoff is small. An edge of infinite slope makes
+  it fall as `ν^(−3/2)`: the projected circle, and rotation for ε < 1. At
+  ε = 1 rotation's edge is a kink instead, and its transform falls as `ν⁻²`
+  (the notebook).
+
+- **The Gaussian and the Gauss-Hermite series** extend to infinity. Their
+  transforms fall faster than any power of ν, as `exp(−2π²σ²ν²)` (times a
+  polynomial in ν, for the series), but are zero over no range of
+  frequencies.
+
+- **Macroturbulence** extends to infinity too, and its cusp at the center
+  makes its transform fall as `ν⁻²`.
+
+- **The generalized Gaussian** is the Gaussian at β = 2. For β not an even
+  integer, `|t|^β` is not smooth at the center, and the transform falls as
+  `ν^−(1+β)`: as `ν^−3.42` for Robertson's fit to AAOmega (the notebook).
+
+- **Products with a Gaussian**, `K ⊗ G`, such as the fiber LSF and the
+  masked fiber ⊗ G, fall as fast as G's transform once it is the smaller
+  factor, and are no more band-limited than G is.
+
+- **Sampled kernels read as band-limited** (`"bandlimited"` and
+  `"bandlimited-average"`) are band-limited by construction: their transfer
+  functions are zero above the samples' Nyquist frequency, `1/(2Δt)`
+  (Sampled kernels, below). They are the only band-limited kernels grasp
+  offers.
+
+A kernel need not be band-limited for a plan to be exact. A band-limited
+input has no content above its lattice's Nyquist frequency, so the product
+of its transform with the kernel's is exact on the lattice, whatever the
+kernel's transform does above that frequency. The kernel's high frequencies
+matter when the input is not band-limited (the linear, cubic and flat
+readings, [`sampling.md`](sampling.md)), where a transform cut at the
+Nyquist frequency while still large rings, as above.
 
 ## Physical kernels
 
@@ -418,7 +461,9 @@ mask's width, bare and blurred by the optics](figures/masked_fiber.png)
 *The masked fiber, for a fiber image of radius r and a mask of half-width
 a = 2r/3. Left: the fiber image on the slit (gray), the image clipped by the
 mask (blue), and the top-hat of the mask's full width 2a (dashed), each of
-unit area. Right: each convolved with the optics' Gaussian, of σ = r/3.*
+unit area. Right: each convolved with the optics' Gaussian, of σ = r/15. A
+blur much narrower than the image leaves the mask's edges sharp, so the mask
+sets the profile's shape.*
 
 **The transfer function.** The clipped half-ellipse has corners at `±a`, so
 its transform has no closed form, and sampling it would round them off.
@@ -446,12 +491,18 @@ quadrature is accurate to about 1e-12 for `u ≲ n_nodes/2`:
   of 1 and `H` within 1.1e-14 of a numerical transform of the profile
   (`test_masked_fiber_transfer`).
 
+The clipped edges are steps of height `K(a)`, so for `a < r` the
+transform falls as `K(a)/(πν)` at high frequencies, as a top-hat's does:
+within 0.1% of that by `ν = 10/r` for a = r/2 and 2r/3 (the notebook). Only
+the optics' Gaussian makes it fall faster.
+
 How far in `u` the quadrature must hold depends on the blur. Beyond
 `u = 64`, G's factor `exp(−u²σ_G²/2r²)` is below `exp(−32)` = 1.3e-14 for
 σ_G ≥ r/8, so the default 128 nodes then serve any plan; a banded plan
 evaluates K's transfer function no further than that point,
 `u = 8r/σ_G`, in any case. For a narrower blur, or a bare kernel at high
-frequencies, raise `n_nodes` to about `16 r/σ_G`.
+frequencies, raise `n_nodes` to about `16 r/σ_G`: 240 for the example
+below, whose blur is r/15.
 
 **Gradients.** The kernel is differentiable in both widths, r and a, on both
 sides of `a = r`. At `a = r` the area A and the angle θ_a have infinite
@@ -467,15 +518,23 @@ tests check both gradients against finite differences on both sides of
 
 **As an instrument.** Give the mask as K and the optics as G. In λ, for a
 fiber image of radius 0.15 Å, a mask of half-width 0.1 Å and optics of
-σ = 0.05 Å ([`usage.md`](usage.md)):
+σ = 0.01 Å, much narrower than the image ([`usage.md`](usage.md)):
 
 ```python
-fiber = LSF(sigma_lambda=0.05,                                      # the optics' blur, Å
-            transfer=lambda nu, lam: kernels.masked_fiber_transfer(nu, 0.15, 0.1),
+fiber = LSF(sigma_lambda=0.01,                                      # the optics' blur, Å
+            transfer=lambda nu, lam: kernels.masked_fiber_transfer(nu, 0.15, 0.1,
+                                                                   n_nodes=256),
             reach=lambda lam: np.full(np.shape(lam), 0.1))           # the mask's half-width
 ```
 
 K's reach is the mask's half-width, `min(a, r)`; the plan adds 8σ_G for G.
+An image whose size is constant in velocity instead, over the range fitted,
+joins the kernels' FFT as `LSF(sigma_v=..., transfer=lambda nu:
+kernels.masked_fiber_transfer(nu, r, a), reach=a)`, with r, a and σ_G in
+km/s. There the transfer function is evaluated only up to the working
+grid's Nyquist frequency, `1/(2h)` for a working grid of step h (the
+input's lattice step for band-limited readings, a quarter of it for the
+others), so the default 128 nodes serve while `πr/h ≲ 64`.
 
 **Two approximations, and the optics' σ.**
 
@@ -484,8 +543,8 @@ K's reach is the mask's half-width, `min(a, r)`; the plan adds 8σ_G for G.
   half-ellipse is a rounded top-hat: at `a = r/2` its edges are 0.87 of its
   center, and at `a = 2r/3` 0.75. The top-hat is broader in dispersion, by
   1.9% at `a = r/2` and 3.8% at `a = 2r/3`; convolved with the optics'
-  Gaussian of σ = r/3, its FWHM is 1.371 r against the masked fiber's
-  1.315 r (the notebook). `masked_fiber_transfer` makes the approximation
+  Gaussian of σ = r/15, its FWHM is 1.333 r against the masked fiber's
+  1.290 r (the notebook). `masked_fiber_transfer` makes the approximation
   unnecessary.
 
 - **The optics' blur** from a ray trace is often quoted as a radial rms in

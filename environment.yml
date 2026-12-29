@@ -23,3 +23,6 @@ dependencies:
   # HDF5 library and the JWST NIRSpec FITS tables
   - h5py
   - astropy
+  - pip
+  - pip:
+      - astro-sedpy   # timing comparison only (tests/test_timing.py); skipped if absent

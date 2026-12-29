@@ -35,7 +35,10 @@ setup()
 #
 # The masked fiber takes the proportions of the example in `doc/usage.md`: a
 # fiber image of radius r, a mask of half-width a = 2r/3, and optics that blur
-# it by a Gaussian G of σ = r/3.
+# it by a Gaussian G of σ = r/15, much narrower than the image, so that the mask
+# sets the profile's shape. So narrow a blur leaves the transfer function large
+# out to u = 2πνr ≈ 8r/σ_G = 120, and the quadrature takes `NODES` nodes, enough
+# to u ≈ 256 (doc/kernels.md).
 
 # %%
 EPSILON = 0.6                     # rotation: linear limb darkening
@@ -43,7 +46,8 @@ H3, H4 = 0.1, -0.05               # Gauss-Hermite coefficients
 BETA_GG = 2.4174                  # Robertson's AAOmega fit
 BETA_MOFFAT = 1.52                # NGSL's Moffat ...
 CUTOFF = 41.2 / 3.54              # ... truncated at ±41.2 Å for a FWHM of 3.54 Å: 11.6 FWHM
-MASK, OPTICS = 2 / 3, 1 / 3       # masked fiber: a and σ_G per unit fiber radius
+MASK, OPTICS = 2 / 3, 1 / 15      # masked fiber: a and σ_G per unit fiber radius
+NODES = 512                       # masked fiber: Gauss-Legendre nodes
 
 
 def profile_from_transfer(transfer, t, nu_max=15.0):
@@ -83,7 +87,7 @@ radius = 1 / np.sqrt(3)                                 # projected circle: FWHM
 
 def masked_optics(nu, r):
     """The masked fiber of radius r, with a = MASK r, convolved with G of σ = OPTICS r."""
-    return (kernels.masked_fiber_transfer(nu, r, MASK * r)
+    return (kernels.masked_fiber_transfer(nu, r, MASK * r, n_nodes=NODES)
             * kernels.gaussian_transfer(nu, OPTICS * r))
 
 
@@ -105,7 +109,8 @@ INSTRUMENTAL = [
     ("Top-hat\n(a pixel)", kernels.tophat_profile(t, 1.0)),
     ("Projected circle\n(fiber image)", kernels.projected_circle_profile(t, radius)),
     ("Fiber LSF\n(Robertson)", profile_from_transfer(lambda nu: kernels.fiber_transfer(nu, 1.0), t)),
-    ("Masked fiber ⊗ G\na = 2r/3, " r"$\sigma_G$" " = r/3", profile_from_transfer(lambda nu: masked_optics(nu, r_masked), t)),
+    ("Masked fiber ⊗ G\na = 2r/3, " r"$\sigma_G$" " = r/15",
+     profile_from_transfer(lambda nu: masked_optics(nu, r_masked), t, 40.0)),
 ]
 SAMPLED = [
     (f"Generalized Gaussian\nβ = {BETA_GG}", kernels.generalized_gaussian_profile(t, 1.0, BETA_GG)),
@@ -182,9 +187,9 @@ save(fig, "kernels.png")
 nu = np.linspace(0, 200, 400_001)
 nu_j = jnp.asarray(nu)
 gauss_H = np.asarray(kernels.gaussian_transfer(nu_j, sigma))
-# the masked fiber ⊗ G falls below 1e-30 by ν = 10, and its quadrature holds for
-# 2πνr ≲ 100 with the default 128 nodes, so it is evaluated up to ν = 10 only
-near = nu <= 10.0
+# the masked fiber ⊗ G falls below 1e-30 by ν = 40, and its quadrature holds for
+# 2πνr ≲ 256 with NODES nodes, so it is evaluated up to ν = 40 only
+near = nu <= 40.0
 masked_H = np.zeros(nu.size)
 masked_H[near] = np.abs(np.asarray(masked_optics(jnp.asarray(nu[near]), r_masked)))
 PANELS = [
@@ -267,13 +272,31 @@ for factor in (1.0, 1.01):
 print(f"fiber LSF: FWHM = {width[1.0]:.5f} r (constant: {kernels.FIBER_FWHM_OVER_RADIUS}); "
       f"a blur 1% wider raises it by {(width[1.01] - width[1.0]) / np.sqrt(3):.1e} of the circle's FWHM")
 
+# the generalized Gaussian exp(−|t|^β) has a cusp at t = 0 unless β is an even
+# integer, so its transform falls as a power, ν^−(1+β): the log slope of |H|
+# between ν = 5 and 20 (cycles per unit of t)
+from scipy.integrate import quad
+
+for beta in (1.0, 1.5, BETA_GG, 3.0):
+    H = [abs(quad(lambda tt: np.exp(-tt**beta), 0, 60, weight="cos", wvar=2 * np.pi * v,
+                  limit=2000)[0]) for v in (5.0, 20.0)]
+    print(f"generalized Gaussian, β = {beta}: |H| falls as ν^{np.log(H[1] / H[0]) / np.log(4):.3f} "
+          f"(−(1 + β) = {-(1 + beta):.3f})")
+
+# rotation's edge has an infinite slope for ε < 1, and is a kink at ε = 1: the log
+# slope of its envelope between ν = 20 and 80 (cycles per v sin i)
+for eps in (0.0, EPSILON, 1.0):
+    env = [np.abs(np.asarray(kernels.rotation_transfer(jnp.linspace(v, v + 3, 6001), 1.0, eps))).max()
+           for v in (20.0, 80.0)]
+    print(f"rotation, ε = {eps}: the envelope falls as ν^{np.log(env[1] / env[0]) / np.log(4):.2f}")
+
 # %% [markdown]
 # ## The masked fiber
 #
 # A slit mask of half-width a narrower than the fiber image (radius r) clips the
 # image's sides. Left: the fiber image (the projected circle), the image clipped at
 # a = 2r/3, and the top-hat of width 2a that approximates it. Right: each convolved
-# with the optics' Gaussian G, of σ = r/3, as the detector sees it.
+# with the optics' Gaussian G, of σ = r/15, as the detector sees it.
 
 # %%
 r, a, s_g = 1.0, MASK, OPTICS
@@ -283,14 +306,14 @@ bare = [("fiber image (no mask)", kernels.projected_circle_profile(tm, r), GRAY,
         ("top-hat of width 2a", kernels.tophat_profile(tm, 2 * a), COLORS[1], "--")]
 blurred = [profile_from_transfer(lambda nu: kernels.projected_circle_transfer(nu, r)
                                  * kernels.gaussian_transfer(nu, s_g), tm, 40.0),
-           profile_from_transfer(lambda nu: masked_optics(nu, r), tm, 40.0),
+           profile_from_transfer(lambda nu: masked_optics(nu, r), tm, 25.0),
            (erf((tm + a) / (np.sqrt(2) * s_g)) - erf((tm - a) / (np.sqrt(2) * s_g))) / (4 * a)]
 fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.6), sharey=True)
 for (name, k, c, ls), kb in zip(bare, blurred):
     axes[0].plot(tm, np.asarray(k), color=c, ls=ls, lw=1.3, label=name)
     axes[1].plot(tm, kb, color=c, ls=ls, lw=1.3)
 axes[0].set_title("the image on the slit")
-axes[1].set_title("convolved with the optics' Gaussian, σ = r/3")
+axes[1].set_title("convolved with the optics' Gaussian, σ = r/15")
 for ax in axes:
     ax.set_xlabel("t / r")
     ax.set_xlim(-1.6, 1.6)
@@ -310,6 +333,15 @@ for half in (0.5, MASK):
           f"σ = {s_mask:.4f} r, the top-hat of width 2a has σ = {half / np.sqrt(3):.4f} r "
           f"({half / np.sqrt(3) / s_mask - 1:+.1%})")
 print(f"FWHM, ⊗ G: masked {fwhm_sampled(tm, blurred[1]):.4f} r, top-hat {fwhm_sampled(tm, blurred[2]):.4f} r")
+
+# the clipped edges are steps of height K(a), so the bare masked fiber's transform
+# falls as K(a)/(πν), as a top-hat's does: its largest |H| near ν = 10/r against that
+nu_e = jnp.linspace(10.0, 12.0, 4001)
+for half in (0.5, MASK, 0.9):
+    k_edge = float(kernels.masked_fiber_profile(jnp.asarray(half * (1 - 1e-12)), r, half))
+    H_e = np.abs(np.asarray(kernels.masked_fiber_transfer(nu_e, r, half, n_nodes=1024)))
+    print(f"a = {half:.3f} r: largest |H| near ν = 10/r is {H_e.max() * np.pi * float(nu_e[H_e.argmax()]) / k_edge:.4f} "
+          f"K(a)/(πν)")
 
 # %% [markdown]
 # ### Accuracy of the quadrature

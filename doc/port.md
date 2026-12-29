@@ -97,8 +97,9 @@ manual.
   reproduces. The pixel reading (`"constant"`) does not: the average of a
   line over each pixel, read as flat, is a staircase, the line plus a
   sawtooth `b (c_i − x)` in each pixel. grasp adds that sawtooth's Fourier
-  coefficients, static and spread once when the plan is built
-  (`fft._sawtooth`), times the line's traced slope. *Why:* on pixels of
+  coefficients, static and computed once when the plan is built (in closed
+  form on a lattice, `fft._sawtooth_lattice`; by spreading off one,
+  `fft._sawtooth`), times the line's traced slope. *Why:* on pixels of
   uneven width the sawtooth has low-frequency content, and restoring a
   bare line missed the exact reading by 3.7e-5 of the flux on a continuum
   rising by 2e-3 per pixel; with the sawtooth, 6.8e-14
@@ -177,6 +178,22 @@ manual.
   user's choice (2026-12-23); both packages import as `grasp`, so each
   needs its own env.
 
+## Benchmarks
+
+- **The timing benchmarks** (`tests/test_timing.py`, `pytest -m timing`)
+  keep smooth's grid of cases (inputs of 10⁴–10⁶ samples, kernels of 2–2000
+  samples, typical and dense outputs) and what each records, on the new
+  interface. Three changes. The cases for smooth's `smoothspec` are gone with
+  it; sedpy's own `smoothspec` stays as a point of comparison, skipped if
+  sedpy is absent. The output grids timed besides the default are the cubic
+  from `h/4` (smooth's default), `h/8` and `h/2`, and linear from `h/32`,
+  since the default for these band-limited inputs is now the exact
+  evaluation. And the input's other readings are timed on and off a
+  lattice (`fft_linear`, `fft_cubic`, `fft_pixels` and their `_off` forms,
+  and `fft_pixels_bandlimited`), where smooth timed only the linear one.
+  *Why:* to measure the new readings and default, with the cases otherwise
+  comparable to smooth's run.
+
 ## Tests
 
 smooth's test suite was ported module by module to the new interface,
@@ -185,6 +202,5 @@ assertion compares was printed under both packages and agrees to four
 digits, except as noted above. Where a docstring's quoted number did not
 reproduce under smooth itself, it was corrected (e.g. the conventions'
 difference on the steep forest, 1.6e-3 → 1.9e-3). Not ported:
-`test_compat.py`, with the sedpy drop-in, and `test_timing.py`, the
-benchmarks, which wait for PLAN.md's Phase 3. New: `test_readings.py`,
+`test_compat.py`, with the sedpy drop-in. New: `test_readings.py`,
 `test_sampling.py` and `test_docs.py` (the manual's examples run).

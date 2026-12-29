@@ -196,7 +196,7 @@ def prefilter(nu, step, interpolation):
                              f"not {interpolation!r}")
 
 
-def _sawtooth(t, dx, n, nu):
+def _sawtooth(t, dx, n, nu, weights=None):
     """Fourier coefficients of the sawtooth ``c_i − x`` on the pixels between edges ``t``.
 
     The pixel reading of a straight line's averages is a staircase: the line
@@ -205,17 +205,40 @@ def _sawtooth(t, dx, n, nu):
     this sawtooth's coefficients, times the line's slope, to keep the
     reading exact. They are static, from spreading (`spreading`), on the
     working grid's frequencies ``nu`` for a period ``n dx``, as values per
-    unit slope; ``t`` is relative to the grid's node 0.
+    unit slope; ``t`` is relative to the grid's node 0. ``weights`` are
+    `spreading.piecewise_weights` of degree 1 for ``t``, if already made.
     """
     n_spread = spreading.OVERSAMPLE * n
     delta = dx / spreading.OVERSAMPLE
     half = spreading.WIDTH * delta / 2
-    first, (w0, w1) = spreading.piecewise_weights(t, half, delta, 1)
+    first, (w0, w1) = weights or spreading.piecewise_weights(t, half, delta, 1)
     node = (first[:, None] + np.arange(w0.shape[1])) % n_spread
     # each pixel's sawtooth runs from +width/2 at its start to −width/2 at its end
     width = np.diff(t)[:, None] / 2
     spread = np.bincount(node.ravel(), weights=(width * (w0 - w1)).ravel(), minlength=n_spread)
     return np.fft.rfft(spread)[:nu.size] * delta / (dx * spreading.kernel_transform(nu, half))
+
+
+def _sawtooth_lattice(n_pixels, h, dx, nu):
+    """`_sawtooth` for ``n_pixels`` pixels of width ``h`` centered on ``0, h, 2h, ...``, in closed form.
+
+    Each pixel's sawtooth ``(c_i − x)/h``, per unit slope per pixel, has the
+    transform ``I(ν) = (2i/h) [sin(πνh)/(2πν)² − (h/2) cos(πνh)/(2πν)]``,
+    and the pixels' centers add the geometric sum ``Σ_i exp(−2πiν i h)``; as
+    values on the working grid of step ``dx``, the coefficients are their
+    product over ``dx``. Exact, and as `_sawtooth` (by spreading) to about
+    1e-11.
+    """
+    nu = np.asarray(nu, float)
+    a, L = 2 * np.pi * nu, h / 2
+    safe = np.where(a * L > 1e-3, a, 1.0)
+    inner = np.where(a * L > 1e-3, np.sin(safe * L) / safe**2 - L * np.cos(safe * L) / safe,
+                     a * L**3 / 3 - a**3 * L**5 / 30)
+    I = 2j / h * inner
+    r = np.exp(-2j * np.pi * nu * h)
+    near_one = np.abs(1 - r) < 1e-12
+    S = np.where(near_one, n_pixels, (1 - r**n_pixels) / np.where(near_one, 1.0, 1 - r))
+    return S * I / dx
 
 
 class FFTPlan:
@@ -392,8 +415,7 @@ class FFTPlan:
             # unit slope per value (`_sawtooth`); its pixels are the window's
             self._saw = None
             if reading == "constant":
-                t = (np.arange(self._n_in + 1) - 0.5) * h
-                self._saw = _sawtooth(t, dx, self.n, self.nu) / h
+                self._saw = _sawtooth_lattice(self._n_in, h, dx, self.nu)
             # raised-cosine taper of the detrended window's ends, band-limited only
             self._taper = np.ones(self._n_in)
             if bandlimited:
@@ -463,13 +485,19 @@ class FFTPlan:
         n_spread = spreading.OVERSAMPLE * self.n
         delta = dx / spreading.OVERSAMPLE
         half = spreading.WIDTH * delta / 2
-        first, w = spreading.piecewise_weights(t - lo, half, delta, degree)
+        saw = None
+        if degree == 0:
+            # pixels read as flat: the pieces of degree 1 give both the flat
+            # weights (their sum, P0) and the restored line's staircase
+            # (`_sawtooth`), per unit slope in the coordinate
+            linear = spreading.piecewise_weights(t - lo, half, delta, 1)
+            first, w = linear[0], [linear[1][0] + linear[1][1]]
+            saw = _sawtooth(t - lo, dx, self.n, self.nu, linear)
+        else:
+            first, w = spreading.piecewise_weights(t - lo, half, delta, degree)
         node = (first[:, None] + np.arange(w[0].shape[1])) % n_spread
         # coefficients from the spread grid's transform: (n / (n dx)) δ / φ̂
         deconvolve = delta / (dx * spreading.kernel_transform(self.nu, half))
-        # pixels read as flat: the restored line's staircase (`_sawtooth`), per
-        # unit slope in the coordinate
-        saw = _sawtooth(t - lo, dx, self.n, self.nu) if degree == 0 else None
         solve = None
         if degree == 3:
             # the natural cubic spline's second derivatives M at the values:

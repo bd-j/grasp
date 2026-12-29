@@ -15,7 +15,7 @@ pedagogical manual for astronomers. Measurements quoted below as "(smooth)"
 were made there and are re-checked here by the ported tests. Every
 departure from smooth, and why, is recorded in [`doc/port.md`](doc/port.md).
 
-## Status (2026-12-23)
+## Status (2026-12-29)
 
 **Phase 1 (port and interface) is done.** The engine is ported, with the new
 readings (cubic; pixels flat or band-limited), the band-limited output
@@ -29,9 +29,11 @@ minutes (`~/miniforge3/envs/grasp/bin/python -m pytest`).
 kernels, LSF and PRF, usage, methods, accuracy, C3K and references are
 written, with seven notebooks and their figures. Left: the ringing figures.
 
-**Next:** Phase 3 (the timing benchmarks, and an a-priori error estimate),
-and the open questions in §6. Nothing is committed yet: the repository's
-history is to start clean, at the user's word.
+**Phase 3:** the timing benchmarks are ported and run (`doc/benchmarks.md`).
+**Next:** the rest of Phase 3, and the open questions in §6.
+
+**Workflow:** branches merged locally into `main` with `--no-ff`, then
+pushed; no pull requests (the user, 2026-12-29).
 
 ## 1. The core idea: one pipeline for every kernel
 
@@ -276,8 +278,18 @@ on grasp (`notebooks/sampling.ipynb`), and the knobs timed
 
 ### Phase 3: speed and accuracy reports
 
-Port the timing benchmarks; an a-priori error estimate from the plan
-(`Smoother.summary`); the speedups left from smooth (Later, there).
+- **Timing benchmarks** (done, 2026-12-29): `tests/test_timing.py`
+  (`pytest -m timing`), smooth's grid of cases on the new interface, with
+  the new readings and output evaluations; one full run (14.5 minutes on a
+  10-core CPU) in `doc/benchmarks.md`. sedpy (`astro-sedpy`, a
+  development-only dependency) is timed for scale. Found while running
+  them: the pixel reading's sawtooth took 4 s to build at 10⁶ by
+  spreading, now in closed form on a lattice (0.23 s).
+- **Left:** an a-priori error estimate from the plan (`Smoother.summary`);
+  the speedups the benchmarks point to (doc/benchmarks.md, What follows):
+  segment sums of the exact evaluation, which build 3.6 times slower than
+  the cubic's, the banded build's exponentials and the spreading build;
+  a GPU run.
 
 ## 5. Decisions
 
@@ -287,7 +299,9 @@ Port the timing benchmarks; an a-priori error estimate from the plan
   2026-12-23); add as `grasp.compat` if prospector needs it.
 - **Environment** (the user, 2026-12-23): a new mamba env `grasp`, cloned
   from `smooth`, with `grasp-spec` installed in editable mode from this repo.
-- **Git:** this repository starts a fresh history (the user, 2026-12-23).
+- **Git:** this repository starts a fresh history (the user, 2026-12-23);
+  branches are merged locally with `--no-ff` and pushed, with no pull
+  requests (the user, 2026-12-29).
 - **Readings:** all of D4 are offered, under the README's rule that
   alternatives are kept as user-selectable options with recommended
   defaults. smooth had declined the cubic reading as no better than the
