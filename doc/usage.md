@@ -262,11 +262,12 @@ fit's gradient sees ([`accuracy.md`](accuracy.md)).
 Three options trade accuracy against speed ([`accuracy.md`](accuracy.md)):
 
 - `interpolation=` and `upsample=`: how the outputs are evaluated from the
-  smoothed spectrum, with no instrument in λ. The cubic B-spline from a grid
-  of step `h/4` (the default) errs by at most `(5/128)(h/4σ)⁴` of a line's
-  depth, for a smoothed line of dispersion σ; `upsample=8` makes it 16 times
-  more accurate, at about twice the cost of a call;
-  `interpolation="bandlimited"` evaluates the smoothed spectrum exactly.
+  smoothed spectrum, with no instrument in λ. By default it is exact
+  (`"bandlimited"`) for band-limited readings, where it is also the
+  fastest, and the cubic B-spline from a grid of step `h/4` for the others,
+  which errs by at most `(5/128)(h/4σ)⁴` of a line's depth for a smoothed
+  line of dispersion σ; with `interpolation="cubic"`, `upsample=8` makes it
+  16 times more accurate, at about twice the cost of a call.
 
 - `knots_per_sigma=`: with an LSF in λ, outputs denser than this many per σ
   of the LSF are interpolated from sums at knots (8 by default); `None` sums
@@ -278,7 +279,8 @@ outputs = Samples(np.linspace(6530.0, 6600.0, 2000))
 flux = jnp.asarray(star["flux"])
 exact = Smoother(Samples(star["wave"]), outputs, interpolation="bandlimited", **narrow)(flux)
 for upsample in (4, 8, 16):
-    cubic = Smoother(Samples(star["wave"]), outputs, upsample=upsample, **narrow)(flux)
+    cubic = Smoother(Samples(star["wave"]), outputs, interpolation="cubic", upsample=upsample,
+                     **narrow)(flux)
     print(f"cubic from h/{upsample}: {np.max(np.abs(cubic - exact)):.1e} from the exact value")
 ```
 

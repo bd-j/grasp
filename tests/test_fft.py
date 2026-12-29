@@ -58,9 +58,22 @@ def test_edges_power_law():
     assert np.max(np.abs(out / truth - 1)) < 1e-10
 
 
+def test_default_interpolation():
+    """The default output evaluation is exact for band-limited readings, the cubic from h/4 otherwise."""
+    banded, wave_out = line_plan()
+    linear = FFTPlan(Samples(WAVE, reading="linear"), wave_out, "velocity", reach=400.0)
+    assert banded.interpolation == "bandlimited" and banded.upsample is None
+    assert banded.oversample_out == 2
+    assert linear.interpolation == "cubic" and linear.upsample == fft.UPSAMPLE == 4
+    for reading in ("bandlimited", "bandlimited-average", "cubic", "linear", "constant"):
+        assert fft.default_interpolation(reading) == ("bandlimited" if "bandlimited" in reading
+                                                      else "cubic")
+
+
 def test_plan_keeps_its_upsampling(monkeypatch):
     """Both readings end on the same output step, h / upsample, and a plan keeps the step it was built with."""
-    banded, wave_out = line_plan()
+    _, wave_out = line_plan()
+    banded = FFTPlan(Samples(WAVE), wave_out, "velocity", reach=400.0, interpolation="cubic")
     linear = FFTPlan(Samples(WAVE, reading="linear"), wave_out, "velocity", reach=400.0)
     assert banded.bandlimited and not linear.bandlimited
     assert banded.upsample == linear.upsample == fft.UPSAMPLE
@@ -99,7 +112,7 @@ def exact_window(plan, flux, transfer):
 
 @pytest.mark.parametrize("interpolation, upsample", [("linear", 32), ("linear", 8),
                                                      ("cubic", 8), ("cubic", 4), ("cubic", 2),
-                                                     ("cubic", 1), ("bandlimited", 4)])
+                                                     ("cubic", 1), ("bandlimited", None)])
 def test_output_interpolation(interpolation, upsample):
     """The output interpolation alone, against the smoothed window evaluated exactly, within its bound.
 
@@ -564,8 +577,8 @@ def test_unresolved_features(feature, kernel, widths):
 def test_white_noise(sigma):
     """White noise, which has the most power near Nyquist, matches the reference.
 
-    The error is the final interpolation. Measured, by the default cubic
-    from h/4: 3.5e-5 for noise smoothed to σ = 1 pixel, and 2.6e-7 to 3
+    The error is the final interpolation. Measured, by the cubic from h/4,
+    the default for this linear reading: 3.5e-5 for noise smoothed to σ = 1 pixel, and 2.6e-7 to 3
     pixels (linear from h/32: ~1.2e-4/σ²); the bound is 3e-4/σ².
     """
     noise = np.random.default_rng(3).normal(size=XU.size)

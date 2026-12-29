@@ -123,6 +123,21 @@ manual.
   setting whose interpolation error is negligible, for checks and for
   reference-quality outputs.
 
+- **The default output interpolation depends on the reading.** smooth's
+  default was the cubic B-spline from `h/4` for every reading (the user's
+  choice there). grasp's is the exact evaluation for band-limited readings,
+  and the cubic from `h/4` for the others (the user, 2026-12-29);
+  `upsample=` applies to the cubic and linear interpolations only. *Why:*
+  for band-limited readings the exact evaluation is also the faster, since
+  its grid is twice as fine as the working grid where the cubic's is four
+  times: 1.7–2.1 against 3.0–3.3 ms per call on 100,000 samples
+  (`doc/accuracy.md`). For the other readings it would cost 1.6–2 times as
+  much. Two tests' allowances changed with it: `test_library_smoothing` now
+  adds the reading's own aliasing (≤ 6e-6) to the interpolation's bound, and
+  `test_single_line_off_lattice` allows 1.2e-4 beyond it, where its own
+  docstring had measured 1.02e-4 against an allowance of 8e-5 that the cubic's
+  bound had covered.
+
 - **The straight line is restored at the outputs.** smooth added the line
   it removed before the FFT to the upsampled grid's values, which linear
   and cubic B-spline interpolation reproduce exactly. grasp adds it at each

@@ -105,11 +105,13 @@ These are the sources of error in grasp, in the order a plan meets them.
    it about a thousandfold, which every instrument provides
    ([`methods.md`](methods.md), Ringing).
 
-4. **Evaluating the outputs,** from the upsampled grid: the cubic B-spline
-   from `h/4` (the default) errs by at most `(5/128)(δ/σ)⁴` of a line's
-   depth for a step δ, and in practice about a fifth of that; linear by about
-   `δ²/(8σ²)`; the band-limited evaluation by about 1e-11 (below, The knobs).
-   Pixel averages integrate the same interpolant, and inherit its error.
+4. **Evaluating the outputs.** By default, for band-limited readings, the
+   outputs are evaluated exactly, to about 1e-11; for the other readings, by
+   the cubic B-spline from a grid of step `h/4`, which errs by at most
+   `(5/128)(δ/σ)⁴` of a line's depth for a step δ, and in practice about a
+   fifth of that. Linear interpolation errs by about `δ²/(8σ²)` (below, The
+   knobs). Pixel averages integrate the same interpolant, and inherit its
+   error.
 
 5. **Banded sums** for an LSF or PRF in λ: exact for band-limited input once
    the LSF's Gaussian factor spans 1.5 grid steps, ≤ 1.1e-12 against a
@@ -135,12 +137,14 @@ These are the sources of error in grasp, in the order a plan meets them.
 
 **Errors that cancel.** A plan's grids are fixed when it is built, so its
 errors, mostly item 4, are nearly the same for any kernel of similar width.
-With one plan reused, they cancel in the change a parameter makes: on a line
-forest, the change a velocity dispersion of 0.01–2 km/s makes was right to
-6e-6 of itself even where the error was larger than the change
-(`tests/test_lines.py`). Gradients and fits are therefore affected far less
-than the absolute errors suggest; rebuilding a plan for each parameter value
-loses this.
+With one plan reused, they cancel in the change a parameter makes. On a line
+forest at 3 samples per FWHM, smoothed to an 8 km/s instrument plus a
+velocity dispersion of 0.1–2 km/s, the cubic from `h/4` errs by 2.1e-7, more
+than the change the smallest dispersion makes, yet that change is right to
+5.1e-6 of itself; with the default exact evaluation the error is 2.7e-11, and
+the change right to 2.0e-9 of itself (`tests/test_lines.py`). Gradients and
+fits are therefore affected far less than the absolute errors suggest;
+rebuilding a plan for each parameter value loses this.
 
 ## The knobs: accuracy against speed
 
@@ -169,31 +173,32 @@ lines smoothed in closed form.*
 
 | Setting | ms per call | error, `σ_t` = 1.6 | error, `σ_t` = 3.3 |
 | --- | --- | --- | --- |
-| linear from `h/8` | 4.5 | 5.7e-4 | 9.8e-5 |
-| linear from `h/32` | 28 | 3.7e-5 | 6.2e-6 |
-| cubic from `h/2` | 1.6 | 4.6e-5 | 1.7e-6 |
-| cubic from `h/4` (default) | 3.0 | 3.4e-6 | 1.1e-7 |
-| cubic from `h/8` | 4.6 | 2.0e-7 | 8.2e-9 |
-| cubic from `h/16` | 13 | 1.3e-8 | 4.3e-10 |
-| band-limited (exact) | 1.7–1.9 | — | — |
+| linear from `h/8` | 4.7–6.2 | 5.7e-4 | 9.8e-5 |
+| linear from `h/32` | 29 | 3.7e-5 | 6.2e-6 |
+| cubic from `h/2` | 1.6–1.8 | 4.6e-5 | 1.7e-6 |
+| cubic from `h/4` (default for other readings) | 3.1 | 3.4e-6 | 1.1e-7 |
+| cubic from `h/8` | 4.9–5.0 | 2.0e-7 | 8.2e-9 |
+| cubic from `h/16` | 14 | 1.3e-8 | 4.3e-10 |
+| band-limited (exact; default here) | 1.7–1.8 | — | — |
 
 The cubic B-spline is far better than linear interpolation at any cost: from
-`h/4` it is 10 times more accurate than linear from `h/32`, at a ninth of the
+`h/4` it is 11 times more accurate than linear from `h/32`, at a ninth of the
 cost. Each halving of the step makes it about 16 times more accurate and the
 call about 1.5–3 times slower. At `σ_t` = 1.6 samples the default's 3.4e-6
 is about three times the band-limited reading's own error, 1.2e-6.
 
 **For band-limited readings the exact evaluation is both the most accurate
 and the fastest,** because its grid is only twice as fine as the working
-grid, where the cubic's default is four times. The same holds for pixel
+grid, where the cubic's is four times. The same holds for pixel
 averages: on 100,000 samples under a Gaussian of 1.5 samples, with pixels
 about 2.5 samples wide, fused pixels take 2.1 ms exactly against 3.0 ms by the cubic, pixels
 averaged by segment sums 4.3 against 4.7 ms, and one point sample per input
 sample 2.1 against 3.3 ms. For the other readings, whose working grid is
 already 4 times finer than their values, the exact evaluation's grid is 8
 times finer, and it costs 1.6–2 times the cubic's: 7.3, 12.4 and 8.9 ms
-against 4.6, 6.1 and 4.7 ms. The default stays the cubic from `h/4` for now
-(PLAN.md, open questions).
+against 4.6, 6.1 and 4.7 ms. So the default is the exact evaluation for
+band-limited readings, and the cubic from `h/4` for the others; `upsample=`
+applies to the cubic and linear interpolations only.
 
 **The knots** (`knots_per_sigma=`), for outputs denser than the LSF under an
 LSF in λ. Native C3K near Hα, under an LSF whose σ rises from 0.15 to 0.39 Å,
@@ -209,24 +214,25 @@ outnumber the outputs, and every output is summed.*
 
 | `knots_per_sigma` | sums per call | ms per call | largest relative error |
 | --- | --- | --- | --- |
-| None (every output) | 2500 | 1.62 | — |
-| 8 (default) | 1594 | 1.01 | 3.4e-7 |
-| 4 | 798 | 0.55 | 6.4e-6 |
+| None (every output) | 2500 | 1.64 | — |
+| 8 (default) | 1594 | 1.02 | 3.4e-7 |
+| 4 | 798 | 0.61 | 6.4e-6 |
 | 2 | 400 | 0.33 | 1.3e-4 |
 
 The error falls as the fourth power of the knots' spacing, and the cost in
 proportion to their number.
 
 **The readings.** The forest above, smoothed by `σ_k` = 1 sample, on its
-lattice and with its wavelengths jittered off it by up to 0.3 of a step:
+lattice and with its wavelengths jittered off it by up to 0.3 of a step, each
+with its default output evaluation:
 
 | Reading | input | build and compile (s) | ms per call |
 | --- | --- | --- | --- |
-| `"bandlimited"` | on a lattice | 0.05 | 2.9 |
-| `"cubic"` | on a lattice | 0.17 | 4.6 |
-| `"linear"` | on a lattice | 0.08 | 4.5 |
-| `"cubic"` | off a lattice | 0.75 | 10.8 |
-| `"linear"` | off a lattice | 0.57 | 8.8 |
+| `"bandlimited"` | on a lattice | 0.08 | 1.8 |
+| `"cubic"` | on a lattice | 0.19 | 4.7 |
+| `"linear"` | on a lattice | 0.08 | 4.3 |
+| `"cubic"` | off a lattice | 0.77 | 11.0 |
+| `"linear"` | off a lattice | 0.60 | 9.8 |
 
 The readings that are not band-limited work on a grid 4 times finer, and off
 a lattice they add the spreading, about twice the call and ten times the

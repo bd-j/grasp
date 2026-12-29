@@ -70,7 +70,7 @@ def forest(x, sigma):
 flux = jnp.asarray(forest(X, sigma_line))
 x_out = np.sort(X[1000] + rng.uniform(0, (N - 2000) * H, 20_000))
 settings = [("linear", 8), ("linear", 16), ("linear", 32), ("cubic", 1), ("cubic", 2),
-            ("cubic", 4), ("cubic", 8), ("cubic", 16), ("bandlimited", 4)]
+            ("cubic", 4), ("cubic", 8), ("cubic", 16), ("bandlimited", None)]
 results = {}
 for sigma_k in (1.0, 3.0):
     truth = forest(x_out, np.hypot(sigma_line, sigma_k * H))
@@ -81,7 +81,7 @@ for sigma_k in (1.0, 3.0):
         outs[(interpolation, upsample)] = np.asarray(sm(flux, sigma_v=sigma_k * H))
         ms = best_time(lambda: sm(flux, sigma_v=sigma_k * H))
         results[(sigma_k, interpolation, upsample)] = [ms, None]
-    exact = outs[("bandlimited", 4)]
+    exact = outs[("bandlimited", None)]
     for key, out in outs.items():
         results[(sigma_k,) + key][1] = np.max(np.abs(out - exact))
     results[(sigma_k, "reading")] = np.max(np.abs(exact - truth))
@@ -95,7 +95,7 @@ for ax, sigma_k in zip(axes, (1.0, 3.0)):
         for (ms, err), u in pts:
             ax.annotate(f"h/{u}", (ms, max(err, 1e-15)), textcoords="offset points",
                         xytext=(4, 3), fontsize=7, color=TEXT2)
-    ms = results[(sigma_k, "bandlimited", 4)][0]
+    ms = results[(sigma_k, "bandlimited", None)][0]
     ax.axvline(ms, color=COLORS[0], lw=1.2, label="band-limited (exact)")
     ax.axhline(results[(sigma_k, "reading")], color=GRAY, ls="--", lw=1,
                label="the reading's own error")
@@ -110,7 +110,8 @@ print("σ_k  setting          ms     error")
 for key, value in results.items():
     if len(key) == 3:
         ms, err = value
-        print(f"{key[0]:3g}  {key[1]:11s} h/{key[2]:<3d} {ms:7.2f}  {err:.1e}")
+        step = "exact" if key[2] is None else f"h/{key[2]}"
+        print(f"{key[0]:3g}  {key[1]:11s} {step:6s} {ms:7.2f}  {err:.1e}")
 for s in (1.0, 3.0):
     print(f"σ_k = {s}: the reading's own error {results[(s, 'reading')]:.1e}")
 
@@ -156,7 +157,8 @@ for k, (ms, err, n) in knot_results.items():
 #
 # The forest above, smoothed by σ_k = 1 sample, on its lattice and with its
 # wavelengths jittered off it by up to 0.3 of a step: the time for one call, and
-# to build and compile the `Smoother`.
+# to build and compile the `Smoother`, each with its default output evaluation
+# (exact for the band-limited reading, the cubic from h/4 for the others).
 
 # %%
 x_jitter = X + rng.uniform(-0.3, 0.3, N) * H

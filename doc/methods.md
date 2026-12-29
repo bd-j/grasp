@@ -48,10 +48,11 @@ functions itself.
 **Build a plan once, and reuse it.** A plan's grids are fixed when it is
 built, so its small errors, mainly the output interpolation (step 4), barely
 change with the kernels' parameters, and they cancel in the change a
-parameter makes. On a line forest, the change a velocity dispersion of
-0.01–2 km/s makes was right to 0.007% of itself, even where it was smaller
-than the absolute error (`tests/test_lines.py`). Rebuilding the plan for each
-value moves its grids, and that cancellation is lost.
+parameter makes. On a line forest, with the cubic from `h/4`, the change a
+velocity dispersion of 0.1–2 km/s makes was right to 5.1e-6 of itself, even
+where it was smaller than the absolute error, 2.1e-7 (`tests/test_lines.py`;
+[`accuracy.md`](accuracy.md)). Rebuilding the plan for each value moves its
+grids, and that cancellation is lost.
 
 ## Step 1: reading the input onto the working grid
 
@@ -184,9 +185,17 @@ evaluate it at the outputs, the plan pads its transform with zeros, an exact
 upsampling, and interpolates from the finer grid. Every interpolation is a
 factor in Fourier space (a prefilter), applied before the inverse FFT, and
 then a few fixed weights per output (`fft.interpolation_taps`). The user
-chooses it with `interpolation=`:
+chooses it with `interpolation=`; by default it is `"bandlimited"` for
+band-limited readings and `"cubic"` for the others:
 
-- **`"cubic"`, the default:** the cubic B-spline through the upsampled grid,
+- **`"bandlimited"`:** the exact value, by Kaiser-Bessel interpolation from a
+  grid twice as fine as the working grid, the reverse of spreading (a
+  nonuniform FFT of type 2): each output reads 14 coefficients, and errs by
+  about 1e-11. `upsample` does not apply. For band-limited readings it is
+  also the fastest: its grid is twice as fine as the working grid, where the
+  cubic's is four times ([`accuracy.md`](accuracy.md)).
+
+- **`"cubic"`:** the cubic B-spline through the upsampled grid,
   of step `δ = h/X` (`upsample=X`, a power of two, 4 by default). Its
   coefficients are the grid's values divided in Fourier space by
   `(2 + cos 2πνδ)/3`, and each output reads four of them. Its error is at
@@ -195,11 +204,6 @@ chooses it with `interpolation=`:
 
 - **`"linear"`:** linear interpolation from the same grid, with an error of
   about `δ²/(8σ²)` of a feature's depth.
-
-- **`"bandlimited"`:** the exact value, by Kaiser-Bessel interpolation from a
-  grid twice as fine as the working grid, the reverse of spreading (a
-  nonuniform FFT of type 2): each output reads 14 coefficients, and errs by
-  about 1e-11. `upsample` does not apply.
 
 The straight line removed in step 3 is added at each output exactly.
 
@@ -218,7 +222,7 @@ The band-limited evaluation, on the same lines: 2.3e-11. What each setting
 costs is measured in [`accuracy.md`](accuracy.md).
 
 **Kernels narrower than a sample, on readings that are not band-limited.**
-Their working grid is already `h/4`, so the default adds no upsampling, and
+Their working grid is already `h/4`, so their default, the cubic from `h/4`, adds no upsampling, and
 under a kernel much narrower than a sample that grid still holds the
 reading's corners, near its own Nyquist frequency. On a one-sample dip under
 a Gaussian of σ = 0.25 sample, linear from `h/32` is then the more accurate,

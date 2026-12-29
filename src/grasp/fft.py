@@ -32,10 +32,11 @@ one jit-friendly call. The pipeline (PLAN.md D5; doc/methods.md):
 4. **Kernels and outputs.** Multiply by the caller's transfer function,
    then evaluate at the output wavelengths from an upsampled grid
    (PLAN.md D6): every interpolation is a prefilter in Fourier space and
-   static taps (`interpolation_taps`). ``"cubic"`` (the default) is the
-   cubic B-spline from a step of ``h/upsample``; ``"linear"`` linear from
-   it; ``"bandlimited"`` the exact value, by Kaiser-Bessel interpolation
-   from a grid twice as fine as the working grid (a type-2 NUFFT).
+   static taps (`interpolation_taps`). ``"bandlimited"`` is the exact
+   value, by Kaiser-Bessel interpolation from a grid twice as fine as the
+   working grid (a type-2 NUFFT), the default for band-limited readings;
+   ``"cubic"`` the cubic B-spline from a step of ``h/upsample``, the default
+   for the others; ``"linear"`` linear from it.
 
 `FFTPlan.working` stops before step 4's interpolation and returns the
 smoothed spectrum on the working grid, or on one an integer factor finer,
@@ -54,21 +55,17 @@ from grasp.grids import LATTICE_TOL, fft_length, lattice, to_coord
 from grasp.resolution import CKMS
 from grasp.sampling import Pixels, Samples
 
-__all__ = ["FFTPlan", "INTERPOLATION", "INTERPOLATIONS", "OVERSAMPLE_IN", "UPSAMPLE",
+__all__ = ["FFTPlan", "INTERPOLATIONS", "OVERSAMPLE_IN", "UPSAMPLE", "default_interpolation",
            "interpolation_taps", "output_range", "prefilter"]
 
 # the working grid of the readings that are not band-limited is this many
 # times finer than the values' spacing: their Φ is applied up to its Nyquist
 # frequency, 2 cycles per value
 OVERSAMPLE_IN = 4
-# how the outputs are evaluated from the upsampled grid, and the default: the
-# cubic B-spline from a step of h/4 is as accurate as the XSL and UVES truths
-# allow, and 18 times more accurate than linear from h/32 on narrow lines, at
-# 1/8 of its grid (smooth, Phase 7)
-INTERPOLATIONS = ("cubic", "linear", "bandlimited")
-INTERPOLATION = "cubic"
-# the default upsampled grid: a step of h / UPSAMPLE, h the values' spacing. A
-# plan option (``upsample``), a power of two
+# how the outputs are evaluated from the smoothed spectrum (`default_interpolation`)
+INTERPOLATIONS = ("bandlimited", "cubic", "linear")
+# the default upsampled grid of the cubic and linear interpolations: a step of
+# h / UPSAMPLE, h the values' spacing. A plan option (``upsample``), a power of two
 UPSAMPLE = 4
 
 
@@ -122,6 +119,19 @@ def output_range(source, kind, reach, z_range=(0.0, 0.0)):
     lo = origin + shifts.max() + pad + 2 * h
     hi = origin + (source.size - 1) * h + shifts.min() - pad - 3 * h
     return lo, hi
+
+
+def default_interpolation(reading):
+    """The default output evaluation for an input's ``reading`` (PLAN.md D6).
+
+    The exact one, ``"bandlimited"``, for band-limited readings: it is also
+    the fastest there, as its grid is only twice as fine as the working grid
+    (1.7–2.1 ms against 3.0–3.3 ms for the cubic from ``h/4``, on 100,000
+    samples; doc/accuracy.md). The cubic B-spline from ``h/4`` for the
+    others, whose working grid is already 4 times finer than their values,
+    so the exact evaluation would cost 1.6–2 times as much.
+    """
+    return "bandlimited" if reading in readings.BANDLIMITED else "cubic"
 
 
 def interpolation_taps(u, interpolation):
@@ -229,20 +239,22 @@ class FFTPlan:
         (`readings.margin`).
     z_range : tuple of float, optional
         Smallest and largest redshift the plan must hold (velocity only).
-    interpolation : {"cubic", "linear", "bandlimited"}, optional
+    interpolation : {"bandlimited", "cubic", "linear"}, optional
         How the outputs are evaluated from the smoothed spectrum (PLAN.md
-        D6): the cubic B-spline (the default, `INTERPOLATION`), with an
-        error of at most ``(5/128) (step/σ)⁴`` of a feature's depth, for σ
-        its width; linearly, about ``step² / (8σ²)``; or exactly, by the
-        Kaiser-Bessel window (about 1e-11).
+        D6): exactly, by the Kaiser-Bessel window (about 1e-11); by the
+        cubic B-spline, with an error of at most ``(5/128) (step/σ)⁴`` of a
+        feature's depth, for σ its width; or linearly, about
+        ``step² / (8σ²)``. None (the default) means ``"bandlimited"`` for
+        band-limited readings and ``"cubic"`` for the others
+        (`default_interpolation`).
     upsample : int, optional
-        For ``"cubic"`` and ``"linear"``: the upsampled grid's step is
-        ``h / upsample``, h the values' spacing; a power of two, `UPSAMPLE`
-        = 4 by default, and at least `OVERSAMPLE_IN` for readings that are
-        not band-limited, whose working grid is already that fine. Each
-        halving of the step makes the outputs 4 (linear) or 16 (cubic) times
-        more accurate, and the call about twice as costly. ``"bandlimited"``
-        sets its own grid, and takes only the default.
+        For ``"cubic"`` and ``"linear"`` only: the upsampled grid's step is
+        ``h / upsample``, h the values' spacing; a power of two, at least
+        `OVERSAMPLE_IN` for readings that are not band-limited, whose
+        working grid is already that fine. None (the default) means
+        `UPSAMPLE` = 4. Each halving of the step makes the outputs 4
+        (linear) or 16 (cubic) times more accurate, and the call about twice
+        as costly. ``"bandlimited"`` sets its own grid, and refuses it.
 
     Attributes
     ----------
@@ -260,10 +272,10 @@ class FFTPlan:
     x0 : float
         The working grid's first node, observed frame, in coordinate units.
     interpolation : str
-        How the outputs are evaluated.
-    upsample : int
+        How the outputs are evaluated, as resolved from the default.
+    upsample : int or None
         The upsampled grid's step is ``h / upsample`` (``"cubic"`` and
-        ``"linear"``).
+        ``"linear"``); None for ``"bandlimited"``.
     oversample_out : int
         Fourier upsampling of the smoothed spectrum, relative to the working
         grid: the upsampled grid's step is ``dx / oversample_out``.
@@ -272,7 +284,7 @@ class FFTPlan:
     """
 
     def __init__(self, source, wave_out, kind, reach, z_range=(0.0, 0.0),
-                 interpolation=INTERPOLATION, upsample=UPSAMPLE):
+                 interpolation=None, upsample=None):
         # grasp never changes this setting itself (PLAN.md D9)
         if not jax.config.jax_enable_x64:
             raise RuntimeError("grasp needs float64: call "
@@ -281,14 +293,12 @@ class FFTPlan:
             raise TypeError(f"the input must be Samples or Pixels, not {type(source).__name__}")
         if kind == "wavelength" and tuple(z_range) != (0.0, 0.0):
             raise ValueError("redshifts need the velocity coordinate")
-        if interpolation not in INTERPOLATIONS:
+        if interpolation is not None and interpolation not in INTERPOLATIONS:
             raise ValueError(f"interpolation must be one of {INTERPOLATIONS}, "
                              f"not {interpolation!r}")
-        if int(upsample) != upsample or upsample < 1 or int(upsample) & (int(upsample) - 1):
+        if upsample is not None and (int(upsample) != upsample or upsample < 1
+                                     or int(upsample) & (int(upsample) - 1)):
             raise ValueError(f"upsample must be a power of two, not {upsample!r}")
-        if interpolation == "bandlimited" and upsample != UPSAMPLE:
-            raise ValueError("interpolation='bandlimited' sets its own grid: upsample does "
-                             "not apply")
         x_out = to_coord(wave_out, kind)
         self.kind = kind
         self.reading = reading = source.plan_reading
@@ -334,11 +344,22 @@ class FFTPlan:
         m = 1 if bandlimited else OVERSAMPLE_IN
         dx = h / m
         self.dx, self._h, self._m = dx, h, m
-        if not bandlimited and upsample < OVERSAMPLE_IN and interpolation != "bandlimited":
-            raise ValueError(f"upsample must be at least {OVERSAMPLE_IN} for reading {reading!r}, "
-                             f"whose working grid is already h/{OVERSAMPLE_IN}")
-        self.interpolation, self.upsample = interpolation, int(upsample)
-        self.oversample_out = 2 if interpolation == "bandlimited" else int(upsample) // m
+
+        # the output evaluation: by default exact for band-limited readings, the
+        # cubic from h/UPSAMPLE for the others (PLAN.md D6)
+        interpolation = interpolation or default_interpolation(reading)
+        if interpolation == "bandlimited":
+            if upsample is not None:
+                raise ValueError("interpolation='bandlimited' evaluates exactly and sets its own "
+                                 "grid: upsample applies to 'cubic' and 'linear' only")
+            self.oversample_out = 2
+        else:
+            upsample = UPSAMPLE if upsample is None else int(upsample)
+            if not bandlimited and upsample < OVERSAMPLE_IN:
+                raise ValueError(f"upsample must be at least {OVERSAMPLE_IN} for reading "
+                                 f"{reading!r}, whose working grid is already h/{OVERSAMPLE_IN}")
+            self.oversample_out = upsample // m
+        self.interpolation, self.upsample = interpolation, upsample
 
         # observed window: the outputs plus the kernel reach, the reading's
         # margin and a few steps; the FFT length rounds it up with zeros

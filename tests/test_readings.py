@@ -279,7 +279,8 @@ def test_bandlimited_output_pixels():
     errors = {}
     for interpolation in ("bandlimited", "cubic", "linear"):
         plan = PixelPlan(Samples(wave(X)), Pixels(edges), "velocity", REACH,
-                         interpolation=interpolation, upsample=4 if interpolation != "linear" else 32)
+                         interpolation=interpolation,
+                         upsample={"bandlimited": None, "cubic": 4, "linear": 32}[interpolation])
         assert not plan.fused
         out = np.asarray(plan(jnp.asarray(forest(X, SIGMA_LINE)),
                               kernels.gaussian_transfer(plan.nu, SIGMA_K)))

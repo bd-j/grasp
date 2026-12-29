@@ -51,9 +51,11 @@ def test_library_smoothing(kind, px_per_fwhm):
 
     What remains is the final interpolation to the outputs, within its
     bound (`analytic.interpolation_bound`; doc/methods.md, step 4), and the
-    reading, which errs by < 6e-6 at these widths (doc/sampling.md).
-    Measured, by the default cubic from h/4: 3.0e-6, 1.1e-6 and 5.7e-7 at
-    3, 4 and 5 px/FWHM (linear from h/32: 2.1e-5, 1.4e-5, 9.5e-6).
+    reading's aliasing, which errs by < 6e-6 at these widths
+    (doc/sampling.md). Measured, by the default exact evaluation, so the
+    reading's alone: 1.3e-6, 2.5e-9 and 1.5e-9 at 3, 4 and 5 px/FWHM; by
+    the cubic from h/4: 3.0e-6, 1.1e-6 and 5.7e-7 (linear from h/32: 2.1e-5,
+    1.4e-5, 9.5e-6).
     """
     sigma_in = px_per_fwhm / SIGMA_TO_FWHM
     flux = jnp.asarray(forest(kind, X, sigma_in, sigma_in))
@@ -63,7 +65,7 @@ def test_library_smoothing(kind, px_per_fwhm):
         sigma_t = np.hypot(sigma_in, sigma_k)
         out = plan(flux, kernels.gaussian_transfer(plan.nu, sigma_k))
         truth = forest(kind, X_OUT, sigma_in, sigma_t)
-        bound = interpolation_bound(plan.fine_step, sigma_t, plan.interpolation)
+        bound = interpolation_bound(plan.fine_step, sigma_t, plan.interpolation) + 6e-6
         assert np.max(np.abs(out - truth)) < bound, f"sigma_k = {sigma_k}"
 
 
@@ -96,9 +98,10 @@ def test_small_kernel_changes(kind):
     km/s), smoothed to an 8 km/s instrument plus a velocity dispersion σ_v,
     with the kernel √(8² + σ_v² − 4²). grasp's absolute error, mostly the
     output interpolation, is nearly the same at every σ_v, so it cancels in
-    the change, which shrinks as σ_v². Measured, by the default cubic from
-    h/4: an error of 2.1e-7, and the change right to 5.1e-6 of itself
-    (linear from h/32: 4.1e-6 and 6.5e-5).
+    the change, which shrinks as σ_v². Measured, by the default exact
+    evaluation: an error of 2.7e-11, and the change right to 2.0e-9 of itself
+    (the cubic from h/4: 2.1e-7 and 5.1e-6; linear from h/32: 4.1e-6 and
+    6.5e-5).
     """
     h = SIGMA_TO_FWHM * 4.0 / 3                       # km/s per pixel
     sigma_in, sigma_inst = 4.0 / h, 8.0 / h
@@ -224,9 +227,10 @@ def test_single_line_bandlimited(px_per_fwhm):
     The interpolation to the outputs errs by at most its bound
     (`analytic.interpolation_bound`; doc/methods.md, step 4), and the
     reading adds < 3.5e-5 of the peak for σ_k ≥ 0.5 px. Measured, by the
-    default cubic from h/4: 3.9e-5 at 3 px/FWHM, nearly all the reading's,
-    3.1e-6 at 4 and 1.3e-6 at 5 (linear from h/32, whose bound the dense
-    outputs reach: 9.6e-5, 3.9e-5, 2.6e-5).
+    default exact evaluation, so the reading's alone: 3.4e-5 at 3 px/FWHM,
+    5.8e-8 at 4 and 1.8e-11 at 5 (the cubic from h/4: 3.9e-5, 3.1e-6,
+    1.3e-6; linear from h/32, whose bound the dense outputs reach: 9.6e-5,
+    3.9e-5, 2.6e-5).
     """
     sigma_in = px_per_fwhm / SIGMA_TO_FWHM
     flux = jnp.asarray(single_lines(X_SINGLE, LINES, sigma_in, sigma_in))
@@ -252,13 +256,12 @@ def test_single_line_off_lattice(snap):
       lattice to first order, g − δ g′.
 
     Either way, at 3 px/FWHM a line is right to the output interpolation plus
-    8e-5 of its peak. Measured with the interpolation made negligible (cubic
-    from h/32), at σ_k = 0.5 px: snap=True 1.02e-4, the reading's own
-    3.4e-5 (the same lines on the lattice) and the rest from the lattice
-    fit, whose origin is off by ~δ/√N; snap=False 3.6e-5. Linear
-    interpolation from h/32 partly cancels the snapping error at the worst
-    output (9.9e-5). The other option errs by ≥ 1.1e-3: about δ × the
-    line's slope.
+    1.2e-4 of its peak. Measured with the default exact evaluation, at
+    σ_k = 0.5 px: snap=True 1.02e-4, the reading's own 3.4e-5 (the same
+    lines on the lattice) and the rest from the lattice fit, whose origin is
+    off by ~δ/√N; snap=False 3.6e-5. (The allowance was 8e-5 while the
+    default was the cubic from h/4, whose bound covered the rest.) The other
+    option errs by ≥ 1.1e-3: about δ × the line's slope.
     """
     sigma_in = 3.0 / SIGMA_TO_FWHM
     delta = 0.004 * np.random.default_rng(5).uniform(-1, 1, X_SINGLE.size)
@@ -276,7 +279,7 @@ def test_single_line_off_lattice(snap):
             # jit, so the move onto the lattice runs traced
             out = jax.jit(lambda f: plan(f, kernels.gaussian_transfer(plan.nu, sigma_k)))(flux)
             errors.append(np.max(np.abs(out - truth)) * sigma_t / sigma_in)
-        bound = interpolation_bound(right.fine_step, sigma_t, right.interpolation) + 8e-5
+        bound = interpolation_bound(right.fine_step, sigma_t, right.interpolation) + 1.2e-4
         assert errors[0] < bound < 1e-3 < errors[1], f"sigma_k = {sigma_k}"
 
 
@@ -293,8 +296,9 @@ def test_single_line_pixel_integration(pixel_over_sigma):
     Both the pixel averages and each line's flux, Σ (out - 1) Δ over its
     pixels, are limited by the interpolation to the outputs, within its
     bound (`analytic.interpolation_bound`), and by the reading, which adds
-    < 3.5e-5. Measured, by the default cubic from h/4: averages ≤ 2.6e-5 of
-    the peak, flux ≤ 3.2e-6 (linear from h/32: 8.1e-5 and 2.1e-5). Point
+    < 3.5e-5. Measured, by the default exact evaluation: averages ≤ 2.5e-5
+    of the peak, flux ≤ 3.2e-6, nearly all the reading's (the cubic from
+    h/4: 2.6e-5 and 3.2e-6; linear from h/32: 8.1e-5 and 2.1e-5). Point
     samples (`Samples` outputs) are the smoothed line at the pixel centers,
     to the same bound; they lose 1.4% of the flux at 1.2 px/FWHM and 60% at
     0.6 (doc/accuracy.md).

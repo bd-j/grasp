@@ -28,7 +28,7 @@ slower than segment sums (smooth), so ``sinc`` is used only when fused.
 import jax
 import numpy as np
 
-from grasp.fft import INTERPOLATION, UPSAMPLE, FFTPlan, interpolation_taps
+from grasp.fft import FFTPlan, interpolation_taps
 from grasp.grids import midpoints, to_coord
 from grasp.kernels import tophat_transfer
 from grasp.resolution import CKMS
@@ -61,7 +61,7 @@ def mean_position(x_edges, kind):
     return a + L / 2 + L**2 / (12 * CKMS) - L**4 / (720 * CKMS**3)
 
 
-def pixel_weights(x0, step, x_edges, kind, interpolation=INTERPOLATION):
+def pixel_weights(x0, step, x_edges, kind, interpolation):
     """Static weights that average a function on a uniform grid over pixels, in λ.
 
     The function is given by its interpolant's coefficients at
@@ -82,7 +82,7 @@ def pixel_weights(x0, step, x_edges, kind, interpolation=INTERPOLATION):
         Increasing pixel edges in the working coordinate, inside the grid.
     kind : str
         ``"velocity"`` (x = c ln λ) or ``"wavelength"`` (x = λ).
-    interpolation : {"cubic", "linear", "bandlimited"}, optional
+    interpolation : {"bandlimited", "cubic", "linear"}
         The interpolant (`fft.interpolation_taps`).
 
     Returns
@@ -144,7 +144,9 @@ class PixelPlan:
         Smallest and largest redshift the plan must hold (velocity only).
     interpolation, upsample : optional
         How the outputs are evaluated from the smoothed spectrum
-        (`fft.FFTPlan`). Pixel averages integrate the same interpolant.
+        (`fft.FFTPlan`): by default exactly for band-limited readings, and
+        by the cubic B-spline from ``h/4`` for the others. Pixel averages
+        integrate the same interpolant.
 
     Attributes
     ----------
@@ -162,7 +164,7 @@ class PixelPlan:
     """
 
     def __init__(self, source, target, kind, reach, z_range=(0.0, 0.0),
-                 interpolation=INTERPOLATION, upsample=UPSAMPLE):
+                 interpolation=None, upsample=None):
         if not isinstance(target, Samples | Pixels):
             raise TypeError(f"the output must be Samples or Pixels, not {type(target).__name__}")
         target.check_output()
@@ -189,7 +191,7 @@ class PixelPlan:
                 # the plan's window covers every edge; average its upsampled grid
                 self.plan = FFTPlan(source, edges, kind, reach, **plan_args)
                 self._node, self._id, self._weight = pixel_weights(
-                    self.plan.x0, self.plan.fine_step, x_edges, kind, interpolation)
+                    self.plan.x0, self.plan.fine_step, x_edges, kind, self.plan.interpolation)
                 self._line_k = (mean_position(x_edges, kind) - self.plan.x0) / self.plan.dx
         self.nu = self.plan.nu
 

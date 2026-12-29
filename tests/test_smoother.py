@@ -221,7 +221,7 @@ def by_hand(nu, p, sigma_in=SIGMA_IN, lsf=LSF_V):
 
 
 @pytest.mark.parametrize("interpolation, upsample", [("linear", 32), ("cubic", 4),
-                                                     ("bandlimited", 4)])
+                                                     ("bandlimited", None)])
 @pytest.mark.parametrize("output", ["pixels", "samples"])
 def test_matches_pixel_plan(output, interpolation, upsample):
     """With no instrument in λ, the Smoother is a PixelPlan with the kernels composed by hand.

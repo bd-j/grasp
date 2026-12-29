@@ -31,11 +31,9 @@ import numpy as np
 
 from grasp import kernels
 from grasp.direct import KNOTS_PER_SIGMA, NSIGMA, BandedPlan
-from grasp.fft import INTERPOLATION, OVERSAMPLE_IN, UPSAMPLE
 from grasp.grids import lattice, to_coord
 from grasp.instrument import LSF, PRF
 from grasp.pixels import PixelPlan
-from grasp.readings import BANDLIMITED
 from grasp.resolution import CKMS, subtract_quadrature
 from grasp.sampling import Pixels, Samples, Stitched
 from grasp.stitched import StitchedPlan
@@ -80,18 +78,20 @@ class Smoother:
         named here are taken by the call, with ``"epsilon"`` (ε) for
         ``"vsini"``. They set the plan's reach and redshift range. None (the
         default) for no kernels and z = 0.
-    interpolation : {"cubic", "linear", "bandlimited"}, optional
+    interpolation : {"bandlimited", "cubic", "linear"}, optional
         With no instrument in λ: how the outputs are evaluated from the
-        smoothed spectrum (`fft.FFTPlan`). The cubic B-spline (the default),
-        linear interpolation, or the exact value of the band-limited
-        spectrum. With an instrument in λ the outputs are banded sums, and
-        this does not apply.
+        smoothed spectrum (`fft.FFTPlan`): exactly, by the cubic B-spline,
+        or linearly. None (the default) means exactly for band-limited
+        readings, where it is also the fastest, and the cubic B-spline for
+        the others. With an instrument in λ the outputs are banded sums,
+        and this does not apply.
     upsample : int, optional
-        With no instrument in λ, for ``"cubic"`` and ``"linear"``: the grid
-        the outputs are interpolated from has a step of ``h / upsample``, h
-        the input's spacing, 4 by default. Accuracy against speed: each
-        halving of the step makes the outputs 16 times (cubic) or 4 times
-        (linear) more accurate, and a call about twice as costly.
+        With no instrument in λ, for ``"cubic"`` and ``"linear"`` only: the
+        grid the outputs are interpolated from has a step of
+        ``h / upsample``, h the input's spacing, 4 by default. Accuracy
+        against speed: each halving of the step makes the outputs 16 times
+        (cubic) or 4 times (linear) more accurate, and a call about twice as
+        costly.
     knots_per_sigma : float or None, optional
         With an LSF in λ: outputs denser than this many per σ of its
         Gaussian are interpolated from banded sums at knots this many per σ
@@ -121,8 +121,7 @@ class Smoother:
     """
 
     def __init__(self, source, target, *, lsf=None, prf=None, bounds=None,
-                 interpolation=INTERPOLATION, upsample=UPSAMPLE,
-                 knots_per_sigma=KNOTS_PER_SIGMA):
+                 interpolation=None, upsample=None, knots_per_sigma=KNOTS_PER_SIGMA):
         if not isinstance(source, Samples | Pixels | Stitched):
             raise TypeError(f"the input must be Samples, Pixels or Stitched, "
                             f"not {type(source).__name__}")
@@ -162,13 +161,11 @@ class Smoother:
         self.instrument = lsf if prf is None else prf
         self._lsf_v = lsf if lsf is not None and lsf.in_velocity else None
         in_lambda = self.instrument is not None and self._lsf_v is None
-        if in_lambda and (interpolation, upsample) != (INTERPOLATION, UPSAMPLE):
+        if in_lambda and (interpolation, upsample) != (None, None):
             raise ValueError("with an instrument in λ, the outputs are banded sums on the "
                              "working grid: interpolation= and upsample= do not apply")
         if not (in_lambda and lsf is not None) and knots_per_sigma != KNOTS_PER_SIGMA:
             raise ValueError("knots_per_sigma applies to an LSF in λ only")
-        self._knobs = dict(interpolation=interpolation, upsample=upsample,
-                           knots_per_sigma=knots_per_sigma)
 
         # the input's resolution, per segment: with an instrument in λ the plan
         # removes it from the instrument; otherwise it is removed from the
@@ -357,9 +354,10 @@ class Smoother:
                     lines.append("  pixels: " + ("fused as sinc(νΔ) into the kernels' product"
                                                  if self.plan.fused else
                                                  "integrated over each pixel (segment sums)"))
-                lines.append(f"  outputs evaluated by {self._knobs['interpolation']!r} "
-                             "interpolation" + ("" if self._knobs["interpolation"] == "bandlimited"
-                                                else f" from a step of h/{fft.oversample_out * (1 if fft.reading in BANDLIMITED else OVERSAMPLE_IN)}"))
+                lines.append("  outputs evaluated exactly (band-limited, by Kaiser-Bessel "
+                             "interpolation)" if fft.interpolation == "bandlimited" else
+                             f"  outputs evaluated by {fft.interpolation} interpolation from a "
+                             f"step of h/{fft.upsample}")
         return "\n".join(lines)
 
 

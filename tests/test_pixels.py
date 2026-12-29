@@ -23,9 +23,9 @@ from test_lines import PHASES, X_SINGLE, single_lines
 from testdata import DATA, load_input, load_truth
 
 SIGMA_IN = 3.0 / SIGMA_TO_FWHM                   # single lines at 3 px per FWHM
-# output interpolations: linear from h/32, the default cubic B-spline from h/4,
-# and the exact band-limited value
-SETTINGS = [("linear", 32), ("cubic", 4), ("bandlimited", 4)]
+# output interpolations: linear from h/32, the cubic B-spline from h/4, and the
+# exact band-limited value (the default for band-limited readings)
+SETTINGS = [("linear", 32), ("cubic", 4), ("bandlimited", None)]
 
 
 def test_weights_average_in_lambda():
@@ -39,7 +39,7 @@ def test_weights_average_in_lambda():
     x_edges = np.array([1000.0, 1007.5, 1007.6, 1031.0])
     xs = x0 + step * np.arange(2000)
     for kind in ("velocity", "wavelength"):
-        node, pixel, weight = pixel_weights(x0, step, x_edges, kind)
+        node, pixel, weight = pixel_weights(x0, step, x_edges, kind, "cubic")
         # to rounding, summed over ~1000 weights
         assert np.allclose(np.bincount(pixel, weights=weight), 1.0, rtol=0, atol=1e-13)
         a, b = x_edges[:-1], x_edges[1:]
@@ -89,9 +89,9 @@ def test_variable_pixels(pixel_over_sigma, interpolation, upsample):
     its pixel, smoothed by σ_k = 0.5 and 2 px. Segment sums integrate the
     piecewise-linear interpolant of the h/32 grid exactly, which errs by
     about (h/32)²/(12σ_t²) of the peak; the reading adds < 5e-5 (measured:
-    up to 8.1e-5 in all linearly from h/32, 4.3e-5 by the default cubic
-    from h/4, and 3.9e-5, the reading's alone, band-limited, at 0.5 σ_t and
-    σ_k = 0.5 px).
+    up to 8.1e-5 in all linearly from h/32, 4.3e-5 by the cubic from h/4,
+    and 3.9e-5, the reading's alone, by the default exact evaluation, at
+    0.5 σ_t and σ_k = 0.5 px).
     """
     for sigma_k in (0.5, 2.0):
         sigma_t = np.hypot(SIGMA_IN, sigma_k)
@@ -325,9 +325,10 @@ def test_xsl_segment_sums(monkeypatch):
     Segment sums average in λ and the fused top-hat in c ln λ, so the two
     differ by about Δ² f′/(12c) (doc/methods.md, Output pixels). Forced by
     `pixels.WIDTH_RTOL` = 0, on the four XSL truths, every row. Measured,
-    by the default cubic from h/4: segment sums ≤ 3.2e-6 of the local flux
-    against the truths, and ≤ 2.2e-6 against the fused pixels (linear from
-    h/32: 3.8e-6 and 2.0e-6).
+    by the default exact evaluation, as by the cubic from h/4: segment sums
+    ≤ 3.2e-6 of the local flux against the truths, the truths' own floor,
+    and ≤ 2.2e-6 against the fused pixels (linear from h/32: 3.8e-6 and
+    2.0e-6).
     """
     for name in ["xsl_uvb__native_sun_cahk", "xsl_vis__native_sun_cat", "xsl_nir__native_sun_co",
                  "xsl_uvb__native_kgiant_cahk"]:

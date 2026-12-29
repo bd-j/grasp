@@ -113,7 +113,7 @@ Input (rest frame):
   18233 point values, 3830.01–4069.99 Å; between them: band-limited (sinc
   interpolant); on a ln λ lattice, h = 0.99931 km/s; no resolution of its own
 Output (observed frame):
-  109 pixel averages (∫ f dλ / Δλ), 4290–4399 Å
+  51 pixel averages (∫ f dλ / Δλ), 4312–4388.5 Å
 Instrument:
   LSF before the pixels, Gaussian σ = 63.655 km/s constant in velocity; joins
   the kernels' FFT
@@ -122,8 +122,9 @@ Kernels (traced, with their bounds):
   z: (0.09, 0.11)
 Method:
   one FFT in velocity (ln λ), working grid 0.9993 km/s, reach 1679 km/s
+  (pixels.PixelPlan)
   pixels: integrated over each pixel (segment sums)
-  outputs evaluated by 'cubic' interpolation from a step of h/4
+  outputs evaluated exactly (band-limited, by Kaiser-Bessel interpolation)
 ```
 
 Common cases are worked through in [`usage.md`](usage.md).

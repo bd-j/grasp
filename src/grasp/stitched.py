@@ -34,7 +34,7 @@ import numpy as np
 
 from grasp.direct import BAND_MARGIN, KNOTS_PER_SIGMA, BandedPlan, band_reach, effective_sigma
 from grasp.direct import profile as _profile
-from grasp.fft import INTERPOLATION, UPSAMPLE, output_range
+from grasp.fft import output_range
 from grasp.grids import lattice, to_coord
 from grasp.pixels import PixelPlan
 from grasp.resolution import CKMS
@@ -89,7 +89,7 @@ class StitchedPlan:
         With no instrument: the output interpolation, and the step of the
         grid it reads (`fft.FFTPlan`), for every segment. With an
         instrument, the outputs are banded sums on the working grid, and
-        these must keep their defaults.
+        these must be left unset.
     knots_per_sigma : float or None, optional
         With an LSF: outputs denser than this per σ of its Gaussian are
         interpolated from knots (`direct.BandedPlan`), in each segment.
@@ -111,8 +111,7 @@ class StitchedPlan:
     """
 
     def __init__(self, source, target, reach, instrument=None, z_range=(0.0, 0.0),
-                 interpolation=INTERPOLATION, upsample=UPSAMPLE,
-                 knots_per_sigma=KNOTS_PER_SIGMA):
+                 interpolation=None, upsample=None, knots_per_sigma=KNOTS_PER_SIGMA):
         if not isinstance(source, Stitched):
             raise TypeError(f"the input must be Stitched, not {type(source).__name__}")
         if not isinstance(target, Samples | Pixels):
@@ -125,7 +124,7 @@ class StitchedPlan:
         wave_out = target.wave if output else target.edges
         bounds = np.r_[0, np.searchsorted(wave_in, breaks), wave_in.size]
         n_seg = bounds.size - 1
-        if instrument is not None and (interpolation, upsample) != (INTERPOLATION, UPSAMPLE):
+        if instrument is not None and (interpolation, upsample) != (None, None):
             raise ValueError("with an instrument, the outputs are banded sums on the working "
                              "grid: interpolation= and upsample= do not apply")
         profile = None if instrument is None else _profile(instrument)

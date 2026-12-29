@@ -22,7 +22,7 @@ readings (cubic; pixels flat or band-limited), the band-limited output
 interpolation, the masked fiber and the description objects; the `Smoother`
 is built on them, with `summary()`. smooth's tests are ported (every
 asserted value agrees with smooth's to four digits), and new tests cover the
-readings, the objects and the manual's examples: 521 tests in about three
+readings, the objects and the manual's examples: 522 tests in about three and a half
 minutes (`~/miniforge3/envs/grasp/bin/python -m pytest`).
 
 **Phase 2 (the manual) is nearly done:** overview, glossary, sampling,
@@ -173,15 +173,17 @@ transform Φ(ν). With `x = ν h` (cycles per sample):
 ### D6. Output interpolation: an accuracy knob
 
 The smoothed spectrum is held as a band-limited function on the working
-grid. Values at the outputs come from an upsampled grid of step `h/X`
-(`upsample=X`, a power of two, 4 by default), by `interpolation=`:
+grid. Values at the outputs come from a finer grid, by `interpolation=`:
 
-- `"cubic"` (default): the cubic B-spline, prefiltered in Fourier space;
-  error at most `(5/128)(δ/σ)⁴` of a feature's depth for a step δ.
-- `"linear"`: about `δ²/(8σ²)`.
 - `"bandlimited"`: the exact value, by a type-2 NUFFT (Kaiser-Bessel
   interpolation from a grid twice as fine as the working grid, ~1e-11);
-  `upsample` does not apply.
+  `upsample` does not apply. The default for band-limited readings, where
+  it is also the fastest (the user, 2026-12-29).
+- `"cubic"`: the cubic B-spline from a grid of step `h/X` (`upsample=X`, a
+  power of two, 4 by default), prefiltered in Fourier space; error at most
+  `(5/128)(δ/σ)⁴` of a feature's depth for a step δ. The default for the
+  other readings, whose working grid is already `h/4`.
+- `"linear"`: from the same grid, about `δ²/(8σ²)`.
 
 Every interpolant is a Fourier-space prefilter followed by static taps. The
 straight line removed in step 3 is added at each output exactly.
@@ -293,6 +295,13 @@ Port the timing benchmarks; an a-priori error estimate from the plan
   works off a lattice, between the linear and band-limited readings.
 - **Test data:** smooth's `tests/data`, copied unchanged (every file under
   1 MB).
+- **Default output interpolation** (the user, 2026-12-29): exact
+  (`"bandlimited"`) for band-limited readings, the cubic from `h/4` for the
+  others. Measured: for band-limited readings the exact evaluation is also
+  faster than the cubic from `h/4`, 1.7–2.1 against 3.0–3.3 ms per call
+  for point samples and fused pixels, 4.3 against 4.7 ms for segment sums,
+  on 100,000 samples; for the other readings it would cost 1.6–2 times the
+  cubic's (`doc/accuracy.md`).
 
 ## 6. Open questions
 
@@ -302,12 +311,4 @@ Port the timing benchmarks; an a-priori error estimate from the plan
    the output's Nyquist before sampling) is possible; is it wanted?
 2. **DESI resolution matrices** as a PRF given per pixel (deferred in
    smooth; needs test data).
-3. **The default output interpolation.** For band-limited readings, the
-   exact evaluation (`interpolation="bandlimited"`) is both exact and faster
-   than the default cubic from `h/4`: 1.7–2.1 against 3.0–3.3 ms per call
-   for point samples and fused pixels, 4.3 against 4.7 ms for segment sums,
-   on 100,000 samples (`doc/accuracy.md`). For the other readings it costs
-   1.6–2 times the cubic's. Recommended: make the default depend on the
-   reading, exact for the band-limited ones and the cubic from `h/4`
-   otherwise. The cubic from `h/4` was the user's choice in smooth, so this
-   waits for the user.
+
