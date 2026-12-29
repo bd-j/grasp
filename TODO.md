@@ -2,41 +2,11 @@
 
 ## Kernels
 
-- [ ] Add more kernels: sinc^2, Airy disk, Lorentzian, Voigt, seeing clipped by slit, projected exponential disk.
+- [ ] Add more kernels: sinc^2, Airy disk, Lorentzian, Voigt, Moffat seeing clipped by slit, projected exponential disk. (Gaussian seeing clipped by a slit is done: `kernels.slit_*`, `doc/kernels.md`.)
 
   - **Why.** grasp's instrumental kernels cover fibers, bare and masked, and measured shapes given as tables. Missing are the two cases that set the LSF of most other spectrographs: a slit that a point source underfills, and no slit at all, where the source's own image on the detector plays the slit's role. The diffraction profiles and the Lorentzian are also standard LSF forms (Robertson 2013, 2017; `doc/references.md`). Each has a closed-form transfer function. The numbers below come from scratch checks (2026-12-29), and are to be re-measured by the tests and `notebooks/kernels.py` when the kernels are built.
 
-  - **Seeing clipped by a slit.** The light of a point source that enters a slit is the seeing profile, summed along the slit, between the slit's edges. Projected into λ (the slit's width on the detector, times the dispersion), this is the K of the LSF, and the spectrograph's optics are G. With t measured from the source's center,
-
-    ```text
-    K(t) = P(t) / A   for lo ≤ t ≤ hi, and 0 beyond,      lo = −w/2 − s,   hi = w/2 − s,
-    ```
-
-    where P is the seeing profile summed along the slit, of unit area, w the slit's width, s the source's offset from the slit's center, and `A = ∫ P dt` over [lo, hi] the fraction of the light the slit passes. For Gaussian seeing of dispersion σ, P is that Gaussian. For Moffat seeing of index β and scale α, P is a Moffat of index β − ½ with the same α (checked to 1e-14). That holds when the extraction sums the whole length of the slit; a shorter extraction changes P for any seeing profile that is not separable in x and y, as the Moffat is not.
-
-    For Gaussian seeing, with `z(a) = (a + 2πiσ²ν)/(√2 σ)`,
-
-    ```text
-    H(ν) = exp(−2π²σ²ν²) [erf(z(hi)) − erf(z(lo))] / [erf(hi/√2σ) − erf(lo/√2σ)].
-    ```
-
-    As written it is unusable at high frequency: erf of a complex argument grows as `exp(2π²σ²ν²)`, and JAX's `erf` takes only real arguments. With the Faddeeva function, `erf(z) = 1 − exp(−z²) w(iz)`, the growing factors cancel analytically. JAX 0.12 has `jax.scipy.special.wofz`, which matches SciPy's to 6e-14 and differentiates correctly. In that form H matches quadrature to 4e-15 up to νσ = 50, and its gradient in σ matches finite differences. Moffat seeing has no closed form: integrate by Gauss-Legendre quadrature over [lo, hi], as `masked_fiber_transfer` does, and let the two share a private helper.
-
-    - **How much it matters.** The limits are the seeing's own profile (a slit much wider than the seeing) and the top-hat of a filled slit, which grasp has. In between, the point source's LSF is narrower than the filled slit's. With the optics a Gaussian of σ = 0.15 w for both, the ratio of FWHMs is:
-
-      | seeing FWHM / w | 0.4 | 0.6 | 0.8 | 1.0 | 1.5 | 3.0 |
-      | --- | --- | --- | --- | --- | --- | --- |
-      | LSF FWHM / filled slit's | 0.53 | 0.68 | 0.80 | 0.87 | 0.94 | 0.985 |
-
-      So an LSF measured from arcs or sky lines, which fill the slit, is too broad for a star in good seeing, and biases σ_v. `tests/data/README.md` notes the same effect for NIRSpec ("point sources reach higher R, which is not modeled"), but see the coherence caveat below.
-
-    - **An off-center source.** With s ≠ 0, K is asymmetric. For Gaussian seeing its mean is `μ = σ² [P(lo) − P(hi)] / A` (checked), the wavelength error of a source off the slit's center. A plan must be passed it as `mean=`.
-
-    - **Edges.** K has steps at the slit's edges, so H falls as ν⁻¹ and a bare K rings, as the top-hat does. It is always used as K ⊗ G.
-
-    - **An extended source** in the slit: P is the source's profile convolved with the seeing, summed along the slit. For a Gaussian source it is a Gaussian of `σ² = σ_seeing² + σ_source²`.
-
-    - **Coherence.** All of the above takes the light in the slit to be incoherent, so that the slit clips the intensity. A diffraction-limited image on a slit of about its size (NIRSpec's 0.2″ shutters at long wavelengths, slits behind adaptive optics) is coherent across the slit: the slit clips the field, and the LSF is not the clipped PSF ⊗ the optics. de Graaff et al. (2024, msafit; arXiv:2308.09742) model NIRSpec's micro-shutter array by Fourier optics, and find a point source's R up to about twice the nominal value for a filled shutter. Such an LSF enters grasp as a table (`LSF.from_table`), not as this kernel.
+  - **Moffat seeing clipped by a slit.** The Gaussian case is built (`kernels.slit_profile`, `slit_transfer`, `slit_mean`; `doc/kernels.md`, Seeing clipped by a slit), with offsets measured from the slit's center. For Moffat seeing of index β and scale α, the profile summed along the slit is a Moffat of index β − ½ with the same α (checked to 1e-14), cut off at the slit's edges and centered on the source. That holds when the extraction sums the whole length of the slit; a shorter extraction changes the profile, as the Moffat is not separable in x and y. Clipped, it has no closed-form transform: integrate by Gauss-Legendre quadrature over the slit, as `masked_fiber_transfer` does, and let the two share a private helper. Its area needs ₂F₁, which JAX lacks (`moffat_profile` takes its normalization from SciPy, so its shape is static), so take the area and the mean by the same quadrature, to keep the seeing's width and β differentiable.
 
   - **sinc² (diffraction by a rectangular pupil).** A grating with N grooves illuminated spreads monochromatic light in order m by its interference function, which near each order is sinc² with first zeros at ±δ, `δ = λ/(mN)` (so R = mN). This is the diffraction pattern of the beam's pupil. For a uniformly illuminated rectangular grating,
 
@@ -97,13 +67,13 @@
 
     So the reach must be set by a tolerance on the light left out, and there is a choice of what to do with that light. One possibility is to drop it, so that the kernel's area is 1 − ε. That is what an extraction aperture does to the far wings, and it can be corrected as an aperture correction is. Another is to truncate the profile at the reach and renormalize it, as for the Moffat. Flux is then conserved, but H is no longer zero above 1/δ (the truncation convolves H with a sinc), so the band limit holds only to about ε. Measured LSFs are tables of finite extent anyway, so in practice the far wings may be better given as a measured table than as the ideal pattern. To decide after measuring both options on the test spectra.
 
-  - **Update.** `grasp.kernels` (profiles, transfer functions, `__all__`), `doc/kernels.md` (a section for each kernel; the slit and slitless cases; the reach), `notebooks/kernels.py` (the at-a-glance figures), `doc/references.md` (de Graaff et al. 2024; Olivero & Longbothum 1977; O'Neill 1956 if the annular pupil is added), `tests/data/README.md` (the NIRSpec note), and tests. The tests should check each H against a numerical transform of its profile, unit area, the clipped Gaussian's mean, the Moffat seeing's sum along the slit, and gradients against finite differences. They should also check the limits: the slit kernel tends to the top-hat for broad seeing and to the Gaussian for a wide slit, and the Voigt tends to the Lorentzian and to the Gaussian.
+  - **Update.** `grasp.kernels` (profiles, transfer functions, `__all__`), `doc/kernels.md` (a section for each kernel; the slitless case; the reach), `notebooks/kernels.py` (the at-a-glance figures), `doc/references.md` (Olivero & Longbothum 1977; O'Neill 1956 if the annular pupil is added), and tests. The tests should check each H against a numerical transform of its profile, unit area, the Moffat seeing's sum along the slit and its clipped mean, and gradients against finite differences. They should also check the limits: the Moffat slit kernel tends to the top-hat for broad seeing, and the Voigt tends to the Lorentzian and to the Gaussian.
 
 - [ ] Add ability to fit instrumental kernel parameters: seeing, off-center, etc.
 
   - **The limitation.** The instrument is static (PLAN.md D3). An `LSF` or `PRF` holds fixed widths and a K given by a transfer function with no free parameters, fixed when the `Smoother` is built. Only the physical kernels (σ_v, h₃, h₄, v sin i, ε, ζ) and z are traced. But several instrumental parameters change from one observation to the next, and are often fitted, or marginalized over, along with σ_v:
 
-    - the seeing, and the source's offset in the slit (seeing clipped by a slit, above);
+    - the seeing, and the source's offset in the slit (`kernels.slit_transfer`);
 
     - a slitless source's scale length and orientation (the projected exponential disk, above);
 
@@ -115,7 +85,7 @@
 
     Currently each new value needs a new `Smoother` (a build and a compile, and no gradient), or the plans called directly. This is the instrumental half of the handoff's item 5 in PLAN.md (traced kernels beyond the named ones).
 
-  - **The velocity route is close.** An LSF constant in velocity is multiplied into the velocity kernels' product at each call (`Smoother._transfer`), in JAX, and every transfer function in `grasp.kernels` is differentiable in its widths and shapes. What is missing is the interface: a K whose transfer function takes named parameters, e.g. `transfer(nu, **params)`, and bounds on them that set the reach, as `vsini` and `zeta` do, with NaN outside the bounds. G's σ could be traced the same way, since the input's resolution is already removed from the whole Gaussian part, `√(σ_v² + σ_G²)`, in each call. The slit kernel's reach is its support, `w/2 + |s|`, whatever the seeing, so only s needs a bound. The plans themselves already take any product of traced transfer functions. So a kernel of constant width in Å, such as the slitless disk under a grism of constant Å per pixel, can be fitted now through `FFTPlan` or `PixelPlan` with `kind="wavelength"`, though the `Smoother` has no such route (handoff, item 5).
+  - **The velocity route is close.** An LSF constant in velocity is multiplied into the velocity kernels' product at each call (`Smoother._transfer`), in JAX, and every transfer function in `grasp.kernels` is differentiable in its widths and shapes. What is missing is the interface: a K whose transfer function takes named parameters, e.g. `transfer(nu, **params)`, and bounds on them that set the reach, as `vsini` and `zeta` do, with NaN outside the bounds. G's σ could be traced the same way, since the input's resolution is already removed from the whole Gaussian part, `√(σ_v² + σ_G²)`, in each call. The slit kernel's reach is the slit's half-width, whatever the seeing and the offset (offsets are from the slit's center), so neither needs a bound; only the slit's width, if fitted, does. The plans themselves already take any product of traced transfer functions. So a kernel of constant width in Å, such as the slitless disk under a grism of constant Å per pixel, can be fitted now through `FFTPlan` or `PixelPlan` with `kind="wavelength"`, though the `Smoother` has no such route (handoff, item 5).
 
   - **The λ route is the hard part.** A `BandedPlan` builds its weights once, in NumPy: K's transfer function is evaluated, inverted onto the grid around each output, and averaged over the pixel (`grasp.direct`). There are three ways to free them:
 
