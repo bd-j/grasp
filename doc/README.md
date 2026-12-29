@@ -30,6 +30,7 @@ The figures, and the notebooks that make them:
 | [`kernels.ipynb`](notebooks/kernels.ipynb) | every kernel's profile and transfer function |
 | [`c3k.ipynb`](notebooks/c3k.ipynb) | C3K's sampling and content |
 | [`accuracy.ipynb`](notebooks/accuracy.ipynb) | the knobs: error against time for the output interpolation and the knots |
+| [`ringing.ipynb`](notebooks/ringing.ipynb) | ringing: a step under a bare top-hat, what the working grid cuts off, the error against width |
 
 Each notebook is kept as a script, `notebooks/<name>.py`, with cells marked
 `# %%`, and is rebuilt and run by

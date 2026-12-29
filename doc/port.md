@@ -204,3 +204,15 @@ reproduce under smooth itself, it was corrected (e.g. the conventions'
 difference on the steep forest, 1.6e-3 → 1.9e-3). Not ported:
 `test_compat.py`, with the sedpy drop-in. New: `test_readings.py`,
 `test_sampling.py` and `test_docs.py` (the manual's examples run).
+
+## Figures
+
+- **The ringing figures** (`notebooks/ringing.ipynb`, from smooth's
+  `gibbs_ringing.ipynb`) evaluate the outputs exactly
+  (`interpolation="bandlimited"`) instead of by the cubic from `h/32`, so
+  that every difference from the reference is the working grid's cut-off.
+  The top-hat, rotation and macroturbulence errors agree with smooth's to
+  two digits; the Gaussian's fall from 1.7e-8–7.7e-11 (σ = 0.5–2 samples),
+  which were the interpolation's, to about 1e-12. smooth's "cut corners"
+  figure is dropped, since the linear reading's working grid contains every
+  sample and cuts no corner. *Why:* to show the ringing alone.
