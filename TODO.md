@@ -124,8 +124,6 @@
 
 ## Accuracy and speed (Phase 3)
 
-- [ ] Extend the knots a few intervals past the end outputs. Within about 6 knot intervals of the first and last outputs, the not-a-knot spline errs 6–9 times more than in the interior, where the a-priori bound holds (`tests/test_accuracy.py`, test_bounds_hold_on_knots: 1.2e-6 against 1.9e-7 at 8 knots per σ). Six more knots at each end would bring the end outputs to the interior's accuracy, at the cost of needing the input to cover `6σ/knots_per_sigma` more at each end (0.75σ at the default), which could refuse a setup that now just covers its outputs. Ask before changing.
-
 - [ ] Optionally, segment sums of the cubic and linear interpolants from the B-spline's tabulated moments, as the exact evaluation's now are: they build more slowly than it (0.85 s at 10⁶ for the cubic from `h/4`, against 0.41 s).
 
 - [ ] A GPU run of the benchmarks, with float32 against float64 (PLAN.md D9: float64 only, for now), when a GPU is available.

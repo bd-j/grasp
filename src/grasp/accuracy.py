@@ -25,9 +25,10 @@ fraction ``E(ν)`` of each frequency's content errs by at most
   before it; at least `BANDED_ERROR`, the rounding measured.
 - **knots:** under an LSF in λ, outputs interpolated from knots by a cubic
   spline lose what the cubic interpolant from a grid of the knots' spacing
-  loses. That holds away from the end outputs: within about 6 knot
-  intervals of them, the not-a-knot spline errs up to about 10 times more
-  (measured 6–9 times; tests/test_accuracy.py).
+  loses. The knots reach `direct.KNOT_MARGIN` intervals past the end
+  outputs where the input covers it; where it does not, the not-a-knot
+  spline's end conditions let the end outputs err up to about 10 times
+  more (measured 6.6–9.4 times with no margin; tests/test_accuracy.py).
 
 Two more figures are reported, which are not errors of the plan's: how far
 the reading's result is from the band-limited reading's (a modeling

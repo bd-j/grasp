@@ -155,6 +155,19 @@ manual.
 
 ## Banded sums
 
+- **The knots reach past the end outputs.** smooth's knots, for outputs
+  denser than `knots_per_sigma` per σ, ended on the first and last
+  outputs; grasp's reach `KNOT_MARGIN` = 4 knot intervals past them, as far
+  as the input covers (`BandedPlan.knot_margins` says how far), and
+  `summary()` says when they stop short. *Why:* the not-a-knot spline's end
+  conditions made the end outputs err 6.6–9.4 times more than the others,
+  on separated lines (`tests/test_accuracy.py`), which the a-priori bounds
+  showed; 2 intervals bring that to 1.10 times, and 4 to 1.00. On native
+  C3K the largest error at 4 knots per σ fell from 1.2e-5 to 4.9e-6 (Hα)
+  and from 2.1e-5 to 1.6e-5 (Ca H&K). Stopping short where the input ends,
+  instead of asking for more input, keeps every setup grasp accepted
+  before; `fft.output_range` now handles inputs off a lattice too, for this.
+
 - **The pixel average's sub-intervals are one σ wide.** smooth averaged an
   LSF's weights over each pixel by 8 Gauss-Legendre points on sub-intervals
   no wider than half the LSF's σ, as its truths do; grasp's are one σ wide

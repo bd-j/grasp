@@ -22,8 +22,8 @@ readings (cubic; pixels flat or band-limited), the band-limited output
 interpolation, the masked fiber and the description objects; the `Smoother`
 is built on them, with `summary()`. smooth's tests are ported (every
 asserted value agrees with smooth's to four digits), and new tests cover the
-readings, the objects, the a-priori bounds and the manual's examples: 542
-tests in about three and a half minutes
+readings, the objects, the a-priori bounds and the manual's examples: 567
+tests in about four minutes
 (`~/miniforge3/envs/grasp/bin/python -m pytest`).
 
 **Phase 2 (the manual) is nearly done:** overview, glossary, sampling,
@@ -55,7 +55,7 @@ per reading in every figure).
 
 - Env: `~/miniforge3/envs/grasp/bin/python` (grasp installed editable;
   astro-sedpy for the timing comparison only). Tests:
-  `python -m pytest` (542, about 3.5 minutes). Benchmarks: `pytest -m timing`
+  `python -m pytest` (567, about 4 minutes). Benchmarks: `pytest -m timing`
   (417 cases, about 15 minutes; run on an idle machine, never beside other
   tests or agents; results in the gitignored `tests/timing_results/`).
 
@@ -87,9 +87,8 @@ per reading in every figure).
   `tests/data/README.md`; nothing planned needs it.
 
 **What is left** is in `TODO.md`. In the order recommended: the manual's
-read for consistency and its pedagogical form; extending the knots past
-the end outputs (ask first); then the open questions. Ask before building
-anything under "Not requested yet".
+read for consistency and its pedagogical form; then the open questions.
+Ask before building anything under "Not requested yet".
 
 ## 1. The core idea: one pipeline for every kernel
 
@@ -253,8 +252,10 @@ grid, which is band-limited: a trapezoid sum, exact once its Gaussian factor
 spans `MIN_SIGMA = 1.5` grid steps (the handoff grid is upsampled exactly
 where it does not), and a Gauss-Legendre average over each pixel. Dense
 outputs (more than `knots_per_sigma = 8` per σ) are interpolated from sums
-at knots by a cubic spline. The input's resolution is subtracted from the
-Gaussian factor in quadrature, in Å, in the observed frame. The static warp
+at knots by a cubic spline; the knots reach `KNOT_MARGIN = 4` knot intervals
+past the end outputs, as far as the input covers. The input's resolution is
+subtracted from the Gaussian factor in quadrature, in Å, in the observed
+frame. The static warp
 `x = ∫ dλ/σ` stays deferred (dev-history).
 
 ### D8. Edges, wraparound and ringing
@@ -301,8 +302,9 @@ resolution, else one sample. By default the kernels are the worst case the
 bounds allow, σ_v at its smallest and no others, since any kernel of
 positive profile and unit area only lowers the bounds; the call's
 parameters evaluate them elsewhere. Measured, the bounds are within
-1.04–1.8 times the errors, except within about 6 knot intervals of the end
-outputs, where the knots' spline errs up to 10 times more.
+1.04–1.8 times the errors; where the input does not reach far enough for
+the knots' margin, the end outputs may exceed them, up to 10 times, and
+`summary()` says so.
 
 ## 3. Layout
 
