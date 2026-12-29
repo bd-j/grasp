@@ -167,6 +167,10 @@ dispersion in velocity (`sigma_v`, km/s, for constant R) or in wavelength
 from the velocity Gaussian when there is no instrument in λ, or from the
 instrument's Gaussian when there is one. With no instrument, the velocity
 dispersion must be at least the input's; below it, the call returns NaN.
+Only Gaussians count: an input coarser than the kernels' Gaussian part cannot
+be brought to the output, however broad the other kernels are
+([`lsf_and_prf.md`](lsf_and_prf.md), An input coarser than the kernels'
+Gaussian part).
 
 ```python
 opt = load_input("composite_R10k_opt")              # R = 10,000

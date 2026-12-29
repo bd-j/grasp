@@ -234,6 +234,80 @@ does not, `σ_in,obs(λ) = λ/(2.355 R)` at any z; a width constant in Å in the
 rest frame is `(1 + z)` times broader in the observed frame, and a plan refuses
 it unless z is fixed.
 
+## An input coarser than the kernels' Gaussian part
+
+The input's resolution can be removed only from a Gaussian. In Fourier space
+an input smoothed to a resolution σ_in is `F(ν) exp(−2π²σ_in²ν²)`, where F is
+the transform of the unsmoothed spectrum, and the output asks for
+`F(ν) H_t(ν)`, where `H_t` is the product of every kernel's transfer function.
+To go from one to the other, grasp multiplies the input by
+
+```text
+H_t(ν) exp(+2π²σ_in²ν²),
+```
+
+which is a kernel only if `H_t` falls at least as fast as the input's
+Gaussian. A Gaussian factor of dispersion `σ_t ≥ σ_in` in `H_t` does that,
+and leaves a Gaussian of `√(σ_t² − σ_in²)`. Nothing else can. The transforms
+of the other kernels fall as powers of ν ([`kernels.md`](kernels.md), Which
+kernels are band-limited), so however broad they are, they keep fine
+structure that the input's resolution has already removed. A mask, a pixel,
+rotation and macroturbulence count for nothing here, whatever their widths.
+
+So the kernels' Gaussian part must be at least the input's resolution. With
+no instrument in λ, that part is `√(σ_v² + σ_G²)`, the physical σ_v and the
+LSF's G, and below it the call returns NaN. With an instrument in λ, it is
+the instrument's G alone, because grasp removes the input's resolution from
+G and not from σ_v, and a plan refuses `σ_eff² ≤ 0`.
+
+For example, take a model at σ_in = 4 km/s and a star of σ_v = 2 km/s,
+observed through a fiber image of radius 12 km/s that is clipped by a mask
+of half-width 8 km/s and blurred by optics of σ_G = 0.1 km/s. The whole LSF
+has a dispersion of 4.45 km/s, but its Gaussian part, with σ_v, is only
+2.0025 km/s, so grasp refuses the model. The closest approximations err by
+3.6e-2 to 7.4e-2 of the continuum on the Sun's Hα and Ca H&K regions. They
+are the mask alone, with the model's 4 km/s standing in for the 2.0025 km/s
+asked for, and a single Gaussian of the whole kernel's dispersion. The error
+grows quickly as σ_in passes the Gaussian part: on Hα, with the mask alone,
+it is 1.6e-3 at σ_in = 2.1 km/s, 8e-3 at 2.5 and 1.7e-2 at 3.
+
+Two things do work. A model at σ_in = 2 km/s, sampled every 1 km/s, gives
+the same output to 4e-11 (Hα) and 1e-9 (Ca H&K). Alternatively, optics broad
+enough to bring the Gaussian part to σ_in make the 4 km/s model exact too:
+σ_G ≥ √12 = 3.46 km/s here, for a masked fiber and for a Gaussian LSF alike.
+So with a Gaussian instrument, a physical broadening narrower than the
+model's resolution is no problem as long as the total Gaussian is broad
+enough. When σ_v is fitted, the model's resolution must be at most the
+Gaussian part at the smallest σ_v the fit explores. These numbers come from
+the scripts in `sandbox/coarse-input-fiber/`.
+
+None of the following helps:
+
+- **Upsampling the input.** Padding its transform with zeros evaluates the
+  same band-limited function on a finer grid. This is what the band-limited
+  reading already does, and it changes the sampling, not the resolution.
+  grasp upsamples in one case, the handoff grid of the banded sums when the
+  Gaussian left after removing the input's resolution spans less than 1.5 of
+  its steps (How grasp applies it, above). That fixes the sampling when
+  `σ_t` is only a little more than σ_in, and does nothing when it is less.
+
+- **Averaging over pixels.** A pixel is a top-hat, whose transform falls as
+  `1/ν`. It damps the error only once it is about as wide as the mask: on
+  Hα, the mask alone errs by 3.1e-2 after pixels 8 km/s wide, and by 1.4e-2
+  after 16 km/s.
+
+- **Banded sums in place of the FFT.** They compute the same integral, and
+  give the same error, 3.6e-2 on Hα with the mask constant in Å. Given the
+  input's resolution, the plan refuses, as above.
+
+- **Deconvolution by hand,** through a plan's transfer function, which the
+  `Smoother` does not offer. Its gain here is about 3e6 by 0.25 s/km. On a
+  noise-free model stored in float64 that is exactly the spectrum smoothed
+  by a 4 km/s Gaussian, with a roll-off tuned by hand and a long reach, it
+  gets to 5e-6 (Hα) and 2e-5 (Ca H&K); stored in float32, to 5e-5 and
+  1.5e-4. A real model departs from an exact Gaussian at some level, and
+  that departure is amplified by the same gain.
+
 ## What the test instruments' sources quote
 
 Few sources say whether a quoted resolution describes the LSF or the PRF, so
