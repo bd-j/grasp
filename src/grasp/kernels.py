@@ -26,7 +26,8 @@ __all__ = ["gaussian_profile", "gaussian_transfer", "tophat_profile", "tophat_tr
            "macroturbulence_transfer", "gauss_hermite_profile", "gauss_hermite_transfer",
            "gauss_hermite_mean", "projected_circle_profile",
            "projected_circle_transfer", "fiber_transfer", "masked_fiber_profile",
-           "masked_fiber_transfer", "generalized_gaussian_profile", "moffat_profile",
+           "masked_fiber_transfer", "slit_profile", "slit_transfer", "slit_mean",
+           "generalized_gaussian_profile", "moffat_profile",
            "sampled_transfer",
            "FIBER_SIGMA_OVER_RADIUS", "FIBER_FWHM_OVER_RADIUS"]
 
@@ -465,6 +466,135 @@ def masked_fiber_transfer(nu, radius, half_width, n_nodes=128):
     u = 2 * jnp.pi * jnp.asarray(nu)[..., None] * jnp.asarray(radius)[..., None]
     integral = theta_a * jnp.sum(w * jnp.cos(theta)**2 * jnp.cos(u * jnp.sin(theta)), axis=-1)
     return 2 * integral / (jnp.pi * area)
+
+
+def _slit_edges(half_width, offset):
+    """The slit's edges as seen from the source, ``lo = −a − s`` and ``hi = a − s``, each as (sign, |edge|).
+
+    The sign is +1 at zero, so each edge's formula below has a fixed form on
+    each side of zero, and ``|edge| = sign · edge`` has the right derivative.
+    """
+    edges = []
+    for edge in (-half_width - offset, half_width - offset):
+        sign = jnp.where(edge >= 0, 1.0, -1.0)
+        edges.append((sign, sign * edge))
+    return edges
+
+
+def _slit_area(sigma, half_width, offset):
+    """The fraction of the seeing's light that falls within the slit, ``A``.
+
+    ``A = [erf(hi/√2σ) − erf(lo/√2σ)] / 2``, written with ``erfc`` of each
+    edge's magnitude, so that a source near or beyond an edge, where both
+    erf are close to ±1, loses no digits to cancellation.
+    """
+    (s_lo, e_lo), (s_hi, e_hi) = _slit_edges(half_width, offset)
+    r = jnp.sqrt(2.0) * sigma
+    return 0.5 * ((s_hi - s_lo) - s_hi * jss.erfc(e_hi / r) + s_lo * jss.erfc(e_lo / r))
+
+
+def slit_profile(t, sigma, half_width, offset=0.0):
+    """A point source's Gaussian seeing profile clipped by a slit, of unit area.
+
+    The light that enters a slit of half-width ``a`` from a source at
+    ``offset`` s from the slit's center, summed along the slit: the Gaussian
+    of dispersion σ centered on the source, for ``|t| ≤ a``, zero beyond,
+    renormalized to unit area (doc/kernels.md). Offsets ``t`` are measured
+    from the slit's center, where a filled slit (an arc lamp, a sky line)
+    puts its light, so the kernel's mean is the wavelength error of an
+    off-center source (`slit_mean`). The spectrograph's optics blur it
+    further: multiply the transfer function by a Gaussian's.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the slit's center.
+    sigma : float
+        Dispersion of the seeing profile along the dispersion direction, in
+        the units of ``t``; positive.
+    half_width : float
+        Half-width ``a`` of the slit, in the units of ``t``.
+    offset : float, optional
+        Offset s of the source from the slit's center, positive toward
+        positive t.
+
+    Returns
+    -------
+    K : array
+        Zero for ``|t| > a``.
+    """
+    inside = jnp.abs(t) <= half_width
+    return (jnp.where(inside, gaussian_profile(t - offset, sigma), 0.0)
+            / _slit_area(sigma, half_width, offset))
+
+
+def slit_transfer(nu, sigma, half_width, offset=0.0):
+    """Fourier transform of `slit_profile`, in closed form.
+
+    With ``lo = −a − s`` and ``hi = a − s`` the slit's edges seen from the
+    source, and ``z(e) = (e + 2πiσ²ν)/(√2 σ)``::
+
+        H(ν) = exp(−2πiνs) exp(−2π²σ²ν²) [erf(z(hi)) − erf(z(lo))] / (2A)
+
+    where A is the fraction of the light the slit passes. As written, erf of
+    a complex argument grows as ``exp(2π²σ²ν²)``. With the Faddeeva function
+    w, ``erf(z) = 1 − exp(−z²) w(iz)``, the growing factors cancel
+    analytically, leaving for an edge ``e ≥ 0``::
+
+        exp(−2π²σ²ν²) erf(z(e)) = exp(−2π²σ²ν²) − exp(−e²/2σ²) exp(−2πiνe) w(iz(e)),
+
+    in which ``Im(iz) ≥ 0`` and so ``|w| ≤ 1``; an edge below zero follows
+    from erf being odd. The result is exact at every frequency, with no
+    quadrature, and differentiable in σ, ``a`` and s. Complex, as the kernel
+    is asymmetric when ``s ≠ 0``; its mean is `slit_mean`.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of the widths.
+    sigma, half_width, offset : float
+        As for `slit_profile`.
+
+    Returns
+    -------
+    H : complex array
+    """
+    r = jnp.sqrt(2.0) * sigma
+
+    def bounded(sign, e):
+        """The bounded part X of ``exp(−2π²σ²ν²) erf(z(edge)) = sign · [exp(−2π²σ²ν²) − X]``."""
+        iz = (-2 * jnp.pi * sigma**2 * nu * sign + 1j * e) / r
+        return jnp.exp(-0.5 * (e / sigma)**2 - 2j * jnp.pi * nu * sign * e) * jss.wofz(iz)
+
+    # the Gaussian terms of the two edges cancel exactly when their signs agree
+    # (a source beyond the slit's edge), as in `_slit_area`
+    (s_lo, e_lo), (s_hi, e_hi) = _slit_edges(half_width, offset)
+    numerator = ((s_hi - s_lo) * gaussian_transfer(nu, sigma)
+                 - s_hi * bounded(s_hi, e_hi) + s_lo * bounded(s_lo, e_lo))
+    return (jnp.exp(-2j * jnp.pi * nu * offset) * numerator
+            / (2 * _slit_area(sigma, half_width, offset)))
+
+
+def slit_mean(sigma, half_width, offset=0.0):
+    """Mean of `slit_profile`: ``s + σ² [φ(lo) − φ(hi)] / A``.
+
+    φ is the unit Gaussian of dispersion σ, and ``lo = −a − s`` and
+    ``hi = a − s`` are the slit's edges seen from the source. It lies between
+    0 (a filled slit) and s (a slit much wider than the seeing). A plan's
+    line restoration needs it (`fft.FFTPlan`, ``mean=``).
+
+    Parameters
+    ----------
+    sigma, half_width, offset : float
+        As for `slit_profile`.
+
+    Returns
+    -------
+    mean : float
+    """
+    lo, hi = -half_width - offset, half_width - offset
+    return offset + sigma**2 * ((gaussian_profile(lo, sigma) - gaussian_profile(hi, sigma))
+                                / _slit_area(sigma, half_width, offset))
 
 
 def generalized_gaussian_profile(t, fwhm, beta):

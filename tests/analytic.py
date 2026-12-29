@@ -11,7 +11,7 @@ from scipy.integrate import quad
 from scipy.special import erf, ndtr
 
 __all__ = ["gaussian_line", "gaussian_line_gaussian", "gaussian_line_tophat",
-           "step_gaussian", "rotation_profile", "gaussian_line_rotation",
+           "gaussian_line_slit", "step_gaussian", "rotation_profile", "gaussian_line_rotation",
            "macroturbulence_profile", "gaussian_line_macroturbulence", "moffat_profile", "gaussian_line_moffat", "line_forest",
            "interpolation_bound"]
 
@@ -54,6 +54,26 @@ def gaussian_line_tophat(x, x0, sigma_line, depth, width):
     b = (x - x0 - width / 2) / (np.sqrt(2) * sigma_line)
     area = sigma_line * np.sqrt(np.pi / 2) * (erf(a) - erf(b))
     return 1 - depth * area / width
+
+
+def gaussian_line_slit(x, x0, sigma_line, depth, sigma, half_width, offset):
+    """Gaussian line smoothed by Gaussian seeing clipped by a slit (`grasp.kernels.slit_profile`).
+
+    The kernel is the Gaussian of dispersion σ centered on ``s = offset``,
+    kept for ``|t| ≤ a``, over its area A. At an offset ``u = x − x0`` from
+    the line, the product of the kernel's Gaussian and the line's is the
+    Gaussian of dispersion ``S = hypot(σ_line, σ)`` at ``u − s``, times a
+    Gaussian in t of mean ``m = (s σ_line² + u σ²)/S²`` and dispersion
+    ``σ σ_line / S``, which the slit clips like the kernel.
+    """
+    u = np.asarray(x) - x0
+    s2 = sigma_line**2 + sigma**2
+    m = (offset * sigma_line**2 + u * sigma**2) / s2
+    sc = sigma * sigma_line / np.sqrt(s2)
+    kept = ndtr((half_width - m) / sc) - ndtr((-half_width - m) / sc)
+    area = ndtr((half_width - offset) / sigma) - ndtr((-half_width - offset) / sigma)
+    n = np.exp(-0.5 * (u - offset)**2 / s2) / np.sqrt(2 * np.pi * s2)
+    return 1 - depth * sigma_line * np.sqrt(2 * np.pi) * n * kept / area
 
 
 def step_gaussian(x, x0, sigma):

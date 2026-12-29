@@ -93,7 +93,9 @@ profiles have unit area. Top row: the physical kernels the `Smoother`
 names, with the Gauss-Hermite series at h₃ = 0.1, h₄ = −0.05 and rotation at
 ε = 0.6. Middle row: instrumental kernels with closed-form transfer
 functions; the masked fiber is clipped at a = 2r/3 and convolved with a
-Gaussian of σ_G = r/15, for a fiber image of radius r. Bottom row: two
+Gaussian of σ_G = r/15, for a fiber image of radius r; and a point source's
+seeing, of FWHM 0.6 w, is clipped by a slit of width w at whose center it
+sits, and convolved with a Gaussian of σ_G = w/10. Bottom row: two
 measured LSF shapes with no closed-form transfer function, used as samples:
 Robertson's (2017) fit to AAOmega's LSF, and NGSL's Moffat, truncated at
 11.6 FWHM.*
@@ -114,11 +116,12 @@ smoothed spectrum oscillates around sharp features, as a truncated Fourier
 series does (Gibbs ringing; [`methods.md`](methods.md)). There are three
 kinds of shape:
 
-- **Sharp edges:** the top-hat, rotation, the projected circle and the
-  masked fiber. Their transforms fall slowly, as `ν⁻¹` (a step at the
-  edge) or `ν^(−3/2)` (an infinite slope), so a bare kernel rings. A Gaussian factor in the
-  product damps the transform above the Nyquist frequency, and the ringing
-  with it; the fiber LSF and the masked fiber ⊗ G are such products.
+- **Sharp edges:** the top-hat, rotation, the projected circle, the
+  masked fiber and seeing clipped by a slit. Their transforms fall slowly,
+  as `ν⁻¹` (a step at the edge) or `ν^(−3/2)` (an infinite slope), so a
+  bare kernel rings. A Gaussian factor in the product damps the transform
+  above the Nyquist frequency, and the ringing with it; the fiber LSF, the
+  masked fiber ⊗ G and the slit ⊗ G are such products.
   Robertson's fiber LSF and the generalized Gaussian with β > 2 have flatter
   tops than a Gaussian, but smooth edges.
 
@@ -135,8 +138,8 @@ frequency. What differs from kernel to kernel is how fast it falls:
 - **Kernels of finite extent** cannot be band-limited, since a function that
   is zero outside an interval has a transform that is zero over no interval.
   A step at the edge makes the transform fall as `ν⁻¹`: the top-hat, the
-  masked fiber whose mask clips the image (`a < r`), and the truncated
-  Moffat, whose step at its cutoff is small. An edge of infinite slope makes
+  masked fiber whose mask clips the image (`a < r`), seeing clipped by a
+  slit, and the truncated Moffat, whose step at its cutoff is small. An edge of infinite slope makes
   it fall as `ν^(−3/2)`: the projected circle, and rotation for ε < 1. At
   ε = 1 rotation's edge is a kink instead, and its transform falls as `ν⁻²`
   (the notebook).
@@ -153,9 +156,9 @@ frequency. What differs from kernel to kernel is how fast it falls:
   integer, `|t|^β` is not smooth at the center, and the transform falls as
   `ν^−(1+β)`: as `ν^−3.42` for Robertson's fit to AAOmega (the notebook).
 
-- **Products with a Gaussian**, `K ⊗ G`, such as the fiber LSF and the
-  masked fiber ⊗ G, fall as fast as G's transform once it is the smaller
-  factor, and are no more band-limited than G is.
+- **Products with a Gaussian**, `K ⊗ G`, such as the fiber LSF, the
+  masked fiber ⊗ G and the slit ⊗ G, fall as fast as G's transform once
+  it is the smaller factor, and are no more band-limited than G is.
 
 - **Sampled kernels read as band-limited** (`"bandlimited"` and
   `"bandlimited-average"`) are band-limited by construction: their transfer
@@ -551,6 +554,191 @@ others), so the default 128 nodes serve while `πr/h ≲ 64`.
   two dimensions. For a circular Gaussian that is √2 times the dispersion
   along the dispersion direction, which is G's σ.
 
+### Seeing clipped by a slit
+
+A slit spectrograph's arc lamps and sky lines fill its slit, so the LSF they
+measure is the top-hat of the slit's width, blurred by the optics. A point
+source fills the slit only when the seeing is much broader than the slit.
+Otherwise the light that enters the slit is the seeing profile, summed along
+the slit and cut off at the slit's edges, centered wherever the source sits
+in the slit. Projected into λ (the slit's width on the detector, times the
+dispersion), this is the K of the LSF, and the spectrograph's optics are its
+G. With t measured from the slit's center,
+
+```text
+K(t) = φ(t − s) / A     for |t| ≤ a, and 0 beyond,
+A = [erf((a − s)/√2σ) + erf((a + s)/√2σ)] / 2,
+```
+
+where φ is the Gaussian of unit area and dispersion σ (the seeing, along
+the dispersion direction), a the slit's half-width, s the source's offset
+from the slit's center, and A the fraction of the seeing's light that the
+slit passes. Offsets are measured from the slit's center because that is
+where a filled slit puts its light, and so where a wavelength solution from
+arc lines puts each wavelength. The kernel is `slit_profile(t, sigma,
+half_width, offset)`, its transfer function `slit_transfer` and its mean
+`slit_mean`.
+
+![The seeing, the light a slit passes from a centered and an off-center
+source, and the filled slit, bare and blurred by the optics](figures/slit.png)
+
+*Seeing clipped by a slit of width w = 2a. Left: the seeing, of FWHM 0.6 w
+(gray); the light the slit passes from a source at its center (blue) and
+from one w/4 off center (orange); and the filled slit, the top-hat of width
+w (dashed). Each has unit area, and the dotted lines are the slit's edges.
+Right: each convolved with the optics' Gaussian, of σ = w/10. The
+off-center source's kernel is asymmetric; the short mark is its mean,
+0.176 w.*
+
+**How much it matters.** A point source's LSF is narrower than the filled
+slit's, the more so the better the seeing. With optics of σ = w/10, and the
+seeing's FWHM in units of the slit's width w (the notebook):
+
+| Seeing FWHM / w | 0.4 | 0.6 | 0.8 | 1.0 | 1.5 | 3.0 |
+| --- | --- | --- | --- | --- | --- | --- |
+| LSF FWHM / the filled slit's | 0.464 | 0.641 | 0.786 | 0.868 | 0.945 | 0.987 |
+| Light the slit passes, A (s = 0) | 0.997 | 0.950 | 0.859 | 0.761 | 0.568 | 0.305 |
+| Mean / s, for s = w/4 | 0.901 | 0.706 | 0.515 | 0.375 | 0.188 | 0.050 |
+
+So an LSF measured from arcs or sky lines is broader than a star's: 1.56
+times in FWHM when the seeing's FWHM is 0.6 of the slit's width, and still
+15% broader when it equals the slit's width. A velocity dispersion fitted
+under the arcs' LSF is then biased low. NIRSpec's nominal resolving power,
+quoted for a uniformly illuminated shutter, is too low for compact sources
+for the same reason, though there the slit is diffraction-limited
+(Diffraction-limited slits, below).
+
+**An off-center source.** With `s ≠ 0` the kernel is asymmetric, and its
+mean is
+
+```text
+μ = s + σ² [φ(−a − s) − φ(a − s)] / A,
+```
+
+which lies between 0 (seeing much broader than the slit) and s (a slit much
+wider than the seeing). Every line moves by μ: the wavelength error of a
+source off the slit's center, which over a short range of λ is the same as
+a small change of redshift. The table's last row gives it: at s = w/4, the
+lines move by 0.90 s when the seeing's FWHM is 0.4 w, and by 0.05 s when it
+is 3 w. A plan restores the straight line it removes before the FFT shifted
+by the kernels' mean ([`methods.md`](methods.md), Step 3), so it must be
+passed μ (`mean=`), as for the Gauss-Hermite series. A line on a sloped
+continuum, smoothed by the slit from a source at its center, inside it and
+beyond its edge, matches its closed form to 3.5e-13 with μ, and misses by
+`b μ`, b the slope, without (`tests/test_fft.py`, `test_slit_line`).
+
+**The transfer function.** With `lo = −a − s` and `hi = a − s` the slit's
+edges seen from the source, and `z(e) = (e + 2πiσ²ν)/(√2σ)`,
+
+```text
+H(ν) = exp(−2πiνs) exp(−2π²σ²ν²) [erf(z(hi)) − erf(z(lo))] / (2A).
+```
+
+As written, erf of a complex argument grows as `exp(2π²σ²ν²)`, and
+overflows by σν ≈ 6; JAX's `erf` takes only real arguments in any case.
+`slit_transfer` writes it with the Faddeeva function w,
+`erf(z) = 1 − exp(−z²) w(iz)`, under which the growing factors cancel
+analytically. For an edge `e ≥ 0`,
+
+```text
+exp(−2π²σ²ν²) erf(z(e)) = exp(−2π²σ²ν²) − exp(−e²/2σ²) exp(−2πiνe) w(iz(e)),
+```
+
+where `Im(iz) ≥ 0`, so `|w| ≤ 1` and nothing overflows; an edge below zero
+follows from erf being odd. The Gaussian terms of the two edges cancel
+exactly when the source lies beyond the slit's edge, and are combined before
+the bounded terms so that none of the latter's digits are lost. w is
+`jax.scipy.special.wofz`, which JAX 0.12 has and 0.10 does not; grasp
+requires JAX 0.12 or later for it.
+
+- Against adaptive quadrature of the profile, for seeing narrower than,
+  like and broader than the slit, from a source at the slit's center,
+  inside it, on its edge and beyond it, at frequencies up to where erf of a
+  complex argument overflows, H is within 3.7e-14, its area within 2.2e-16
+  of 1, and its mean within 2.2e-16 of `slit_mean` (`tests/test_kernels.py`,
+  `test_slit_transfer`).
+
+- At high frequency, H is a series in `1/(2πiν)` whose terms are the
+  jumps at the slit's edges in K and its derivatives. At ν = 1000.37/a,
+  with σ = a, H matches the first three terms to 7.6e-12 of |H|, the
+  fourth term's share (`test_slit_edges`).
+
+- The closed form loses digits as the seeing broadens past the slit. The
+  slit then passes a small share of the light, `A ≈ 0.8 a/σ`, and the
+  Faddeeva function's own error is divided by it. Against SciPy's erf of a
+  complex argument, where that does not overflow, H is within 5.1e-15 for
+  σ = a, 3.7e-14 for σ = 3a, 2.7e-13 for σ = 10a, 4.3e-12 for σ = 100a and
+  3.7e-11 for σ = 1000a (the notebook). Seeing so broad fills the slit:
+  already at a seeing FWHM of 3w (σ = 2.5a), the LSF's FWHM is within 1.3%
+  of the filled slit's.
+
+The slit's edges are steps of height `K(±a)`, so H falls as `ν⁻¹`, as the
+top-hat's does, and a bare K rings. It is always used as K ⊗ G.
+
+**Limits.** With the slit much wider than the seeing (a = 50σ) the kernel
+is the seeing's Gaussian moved to the source, `exp(−2πiνs)
+exp(−2π²σ²ν²)`, and its mean is s, both exactly. With seeing much broader
+than the slit (σ = 1000a) it is the slit's top-hat, but for the seeing's
+slope and curvature across the slit, of order `(a/σ)²`: 1.2e-7 at
+s = 0.2a, where its mean is `s a²/(3σ²)`, the slope's share
+(`test_slit_limits`).
+
+**Gradients.** The kernel is differentiable in σ, a and s, including with
+the source on the slit's edge, where `slit_transfer` switches that edge's
+sign though the function is analytic there; the tests check the gradients
+against finite differences, at the center, inside, on the edge and beyond
+it (`test_slit_gradients`). σ must be positive: at σ = 0 the kernel is a
+delta function at s.
+
+**As an instrument.** Give the clipped seeing as K and the optics as G. In
+λ, for a slit 0.6 Å wide on the detector, seeing of FWHM 0.4 Å, a source
+0.1 Å off center and optics of σ = 0.06 Å ([`usage.md`](usage.md), A point
+source in a slit):
+
+```python
+sigma_seeing = 0.4 / grasp.SIGMA_TO_FWHM
+in_slit = LSF(sigma_lambda=0.06,                                    # the optics' blur, Å
+              transfer=lambda nu, lam: kernels.slit_transfer(nu, sigma_seeing, 0.3, 0.1),
+              reach=lambda lam: np.full(np.shape(lam), 0.3))        # the slit's half-width
+```
+
+K's reach is the slit's half-width, whatever the seeing and the offset: the
+kernel is zero beyond the slit. A slit width, seeing and offset given in
+arcseconds become Å through the dispersion, which varies with λ, so
+`transfer` and `reach` may compute them from `lam`. An LSF in λ takes an
+asymmetric K: the banded sums invert its complex transfer function, and an
+off-center slit ⊗ G errs on unit tones by at most 3.2e-11 up to 0.3 cycles
+per grid step (`tests/test_direct.py`, `test_kernel_tones`). An LSF in
+velocity (`sigma_v=`) takes only a symmetric K, so there the source must be
+at the slit's center (`s = 0`). The plans take any product of transfer
+functions, with the mean as `mean=`.
+
+**What it leaves out.**
+
+- **Other seeing profiles.** Moffat seeing of index β, summed along the
+  slit, is a Moffat of index `β − ½` with the same scale. Clipped, it has
+  no closed-form transform, and grasp does not yet offer it. A Gaussian is
+  separable in the two directions, so its sum along the slit is the same
+  Gaussian however much of the slit an extraction sums; a Moffat is not, and
+  an extraction shorter than the slit changes its profile.
+
+- **An extended source.** The light on the slit is then the source's
+  profile convolved with the seeing. For a Gaussian source of dispersion
+  σ_src, it is a Gaussian of `σ² = σ_seeing² + σ_src²`, which
+  `slit_transfer` takes as its σ.
+
+- **Diffraction-limited slits.** All of the above treats the light in the
+  slit as incoherent, so that the slit clips its intensity. A
+  diffraction-limited image on a slit of about its size is coherent across
+  the slit: the slit clips the field, the light its edges diffract is partly
+  lost at the spectrograph's pupil, and the LSF is not the clipped PSF ⊗ the
+  optics. NIRSpec's micro-shutters, 0.2″ wide, under JWST's PSF are such a
+  case. de Graaff et al. (2024) model them by Fourier optics, and find a
+  point source's resolving power in G395H about 1.9 times the nominal value
+  for a uniformly illuminated shutter at 2.9 µm, falling to about 1.5 times
+  at 5.1 µm ([`references.md`](references.md)). Such an LSF enters grasp as
+  a table (`LSF.from_table`), not as this kernel.
+
 ### Generalized Gaussian
 
 ```text
@@ -746,9 +934,10 @@ With the Gaussian factor G of at least 1.5 grid steps, the banded sums are
 exact for sharp kernels too. On unit tones, the top-hat, rotation,
 macroturbulence, projected circle, fiber LSF, generalized Gaussian and
 Moffat, each convolved with G, err by at most 1.6e-11 up to 0.3 cycles per
-grid step, and 3.2e-6 near the Nyquist frequency, below the 1.5e-5 of the
-Gaussian alone. Without G, a top-hat 10 grid steps wide, summed at the
-nodes, errs by up to 8.5e-2 (`tests/test_direct.py`, `test_kernel_tones`).
+grid step, and an off-center slit, asymmetric, by 3.2e-11; near the Nyquist
+frequency they err by at most 3.2e-6, below the 1.5e-5 of the Gaussian
+alone. Without G, a top-hat 10 grid steps wide, summed at the nodes, errs by
+up to 8.5e-2 (`tests/test_direct.py`, `test_kernel_tones`).
 
 ## Validation
 
@@ -767,6 +956,12 @@ nodes, errs by up to 8.5e-2 (`tests/test_direct.py`, `test_kernel_tones`).
 - the masked fiber against the projected circle when the mask clips nothing,
   and its profile's support;
 
+- seeing clipped by a slit against quadrature, its area and mean too, for
+  sources at, inside, on the edge of and beyond the slit, to 3.7e-14; at
+  high frequency, against the jumps at its edges, to 7.6e-12 of |H|; its
+  limits, the seeing's Gaussian and the slit's top-hat; and its profile's
+  support;
+
 - sampled kernels against the transforms of their interpolants, including
   an asymmetric one, to 1e-11, and the change in variance each reading
   makes;
@@ -775,15 +970,16 @@ nodes, errs by up to 8.5e-2 (`tests/test_direct.py`, `test_kernel_tones`).
   Gaussian against his AAOmega fit;
 
 - gradients of every width and shape parameter (including ε, h₃, h₄, both
-  widths of the masked fiber, and sampled values) against finite
-  differences, to second order, and finite, zero gradients at zero width.
+  widths of the masked fiber, the slit's σ, a and s, and sampled values)
+  against finite differences, to second order, and finite, zero gradients
+  at zero width.
 
 [`tests/test_fft.py`](../tests/test_fft.py) checks the Gauss-Hermite series
 through a plan: a line on a sloped continuum against its closed form, on a
 lattice (1.9e-13 at z = 0, 1.6e-12 at z = 0.1) and off any lattice by
-spreading (9.5e-13), and narrower than a grid step (3.3e-13); and the bare
-top-hat, rotation and macroturbulence kernels on unresolved features,
-against the reference.
+spreading (9.5e-13), and narrower than a grid step (3.3e-13); the same for
+the slit, centered and off center (3.5e-13); and the bare top-hat, rotation
+and macroturbulence kernels on unresolved features, against the reference.
 
 ## References
 
@@ -792,6 +988,9 @@ against the reference.
 
 - Cappellari, M. 2017, MNRAS 466, 798: the Gauss-Hermite series by its
   analytic transform.
+
+- de Graaff, A. et al. 2024, A&A (arXiv:2308.09742): the resolving power
+  of NIRSpec's micro-shutters for a point source, by Fourier optics.
 
 - Gray, D. F. 2005, *The Observation and Analysis of Stellar Photospheres*,
   3rd ed.: rotation and radial-tangential macroturbulence.

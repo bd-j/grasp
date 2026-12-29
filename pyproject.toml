@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = [
     "numpy",
     "scipy",
-    "jax>=0.10",
+    "jax>=0.12",          # jax.scipy.special.wofz, for kernels.slit_transfer
 ]
 
 [tool.pytest.ini_options]

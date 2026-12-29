@@ -248,6 +248,46 @@ masked = Smoother(Samples(star["wave"]), Pixels(np.arange(6530.0, 6600.0, 0.1)),
 flux_fiber = masked(jnp.asarray(star["flux"]))
 ```
 
+## A point source in a slit
+
+A point source fills a slit only when the seeing is much broader than the
+slit. Otherwise the light that enters the slit is the seeing profile cut off
+at the slit's edges, centered on the source: narrower than the filled slit
+that arc lamps and sky lines measure, and moved when the source is off the
+slit's center ([`kernels.md`](kernels.md), Seeing clipped by a slit). For a
+slit 0.6 Å wide on the detector, seeing of FWHM 0.4 Å, a source 0.1 Å off
+the slit's center, and optics of σ = 0.06 Å:
+
+```python
+w, seeing, s = 0.6, 0.4, 0.1                  # Å on the detector: slit width, seeing FWHM, offset
+sigma_seeing = seeing / grasp.SIGMA_TO_FWHM
+half = lambda lam: np.full(np.shape(lam), w / 2)       # K's reach: the slit's half-width
+in_slit = LSF(sigma_lambda=0.06,                        # the optics' blur, Å
+              transfer=lambda nu, lam: kernels.slit_transfer(nu, sigma_seeing, w / 2, s),
+              reach=half)
+filled = LSF(sigma_lambda=0.06, transfer=lambda nu, lam: kernels.tophat_transfer(nu, w),
+             reach=half)
+pixels = Pixels(np.arange(6530.0, 6600.0, 0.2))
+flux = jnp.asarray(star["flux"])
+flux_star = Smoother(Samples(star["wave"]), pixels, lsf=in_slit)(flux)
+flux_arcs = Smoother(Samples(star["wave"]), pixels, lsf=filled)(flux)
+shift = kernels.slit_mean(sigma_seeing, w / 2, s)
+print(f"lines move by {shift:.3f} Å; Hα's core is {flux_star.min():.3f} in the slit, "
+      f"{flux_arcs.min():.3f} under the arcs' LSF")
+assert flux_star.min() < flux_arcs.min()
+```
+
+The star's LSF has a FWHM of 0.42 Å against the filled slit's 0.60 Å, so its
+lines are deeper than the arcs' LSF predicts. Every line also moves by the
+kernel's mean, 0.066 Å (3.0 km/s at Hα): the wavelength error of a source off
+the slit's center, which over a short range of wavelength is the same as a
+small change of redshift. The widths here are constants in Å. A slit width,
+seeing and offset given in arcseconds become Å through the dispersion, which
+varies with λ, so `transfer` and `reach` would compute them from `lam`. The
+kernel is asymmetric when the source is off center, so it is given in λ, as
+here; an LSF in velocity (`sigma_v=`) takes only symmetric kernels, so there a
+centered source (`s = 0`) is the only choice.
+
 ## Gradients, compilation and batches
 
 A call is compiled once, the first time, and is differentiable in the flux and

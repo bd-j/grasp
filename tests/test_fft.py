@@ -15,7 +15,7 @@ from grasp.readings import TAPER
 from grasp.resolution import CKMS
 from grasp.sampling import Samples
 from analytic import (gaussian_line, gaussian_line_gaussian, gaussian_line_gauss_hermite,
-                      interpolation_bound)
+                      gaussian_line_slit, interpolation_bound)
 from testdata import load_input
 
 # a Gaussian absorption line (σ = 30 km/s) on a uniform 2 km/s grid, read as band-limited
@@ -442,6 +442,32 @@ def test_gauss_hermite_line(z):
     assert np.max(np.abs(np.asarray(plan(f, H, z, mean)) - truth)) < 1e-10
     unshifted = np.max(np.abs(np.asarray(plan(f, H, z)) - truth))
     assert unshifted == pytest.approx(SLOPE * mean, rel=1e-3)
+
+
+@pytest.mark.parametrize("offset", [0.0, 15.0, -40.0])
+def test_slit_line(offset):
+    """A line on a sloped continuum, smoothed by seeing clipped by a slit: exact once restored shifted by the mean.
+
+    Seeing of σ = 25 km/s through a slit of half-width 30 km/s (the seeing's
+    FWHM 0.98 of the slit's width), from a source at the slit's center,
+    inside it, and beyond its edge. The slit's mean (`kernels.slit_mean`)
+    is 0, 5.79 and −13.66 km/s. Restored at ``x − μ`` (``mean=μ``), the
+    output matches the closed form (`analytic.gaussian_line_slit`):
+    measured 3.4e-13, 2.8e-13 and 3.5e-13. Restored unshifted, it misses by
+    ``b μ``, b the slope: 2.9e-3 and 6.8e-3.
+    """
+    plan, wave_out = line_plan()
+    x_rest = CKMS * np.log(wave_out)
+    sigma, half_width = 25.0, 30.0
+    mean = float(kernels.slit_mean(sigma, half_width, offset))
+    f = jnp.asarray(LINE + SLOPE * (X - X0))
+    H = kernels.slit_transfer(plan.nu, sigma, half_width, offset)
+    truth = (gaussian_line_slit(x_rest, X0, 30.0, 0.6, sigma, half_width, offset)
+             + SLOPE * (x_rest - mean - X0))
+    assert np.max(np.abs(np.asarray(plan(f, H, 0.0, mean)) - truth)) < 1e-10
+    if offset:
+        unshifted = np.max(np.abs(np.asarray(plan(f, H)) - truth))
+        assert unshifted == pytest.approx(SLOPE * abs(mean), rel=1e-3)
 
 
 def test_gauss_hermite_off_lattice():

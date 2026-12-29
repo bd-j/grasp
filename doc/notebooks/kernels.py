@@ -3,8 +3,8 @@
 #
 # Figures and numbers for `doc/kernels.md`: every kernel at a common FWHM against
 # the Gaussian of that FWHM; how fast their transfer functions fall; the masked
-# fiber and its top-hat approximation; and what each reading of a sampled kernel
-# does to it.
+# fiber and its top-hat approximation; a point source's seeing clipped by a slit,
+# against the filled slit; and what each reading of a sampled kernel does to it.
 #
 # Offsets `t` and frequencies `ν` are in units of the common FWHM, and profiles
 # have unit area.
@@ -39,6 +39,10 @@ setup()
 # sets the profile's shape. So narrow a blur leaves the transfer function large
 # out to u = 2πνr ≈ 8r/σ_G = 120, and the quadrature takes `NODES` nodes, enough
 # to u ≈ 256 (doc/kernels.md).
+#
+# The slit takes a point source at its center, seeing of FWHM 0.6 of the slit's
+# width w, and optics of σ_G = w/10. Its transfer function is in closed form, but
+# its profile ⊗ G is not, so it too comes from the transfer function.
 
 # %%
 EPSILON = 0.6                     # rotation: linear limb darkening
@@ -48,13 +52,18 @@ BETA_MOFFAT = 1.52                # NGSL's Moffat ...
 CUTOFF = 41.2 / 3.54              # ... truncated at ±41.2 Å for a FWHM of 3.54 Å: 11.6 FWHM
 MASK, OPTICS = 2 / 3, 1 / 15      # masked fiber: a and σ_G per unit fiber radius
 NODES = 512                       # masked fiber: Gauss-Legendre nodes
+SEEING, SLIT_OPTICS = 0.6, 0.1    # slit: the seeing's FWHM and σ_G per unit slit width w
+SLIT_OFFSET = 0.25                # slit: the source's offset per unit w, in its own figure
 
 
 def profile_from_transfer(transfer, t, nu_max=15.0):
-    """A symmetric kernel's profile from its transfer function, K(t) = 2 ∫ H(ν) cos(2πνt) dν."""
+    """A kernel's profile from its transfer function, K(t) = 2 ∫ Re[H(ν) exp(2πiνt)] dν.
+
+    For a symmetric kernel H is real, and this is ``2 ∫ H(ν) cos(2πνt) dν``.
+    """
     nu = np.linspace(0, nu_max, 30_001)
-    H = np.asarray(transfer(jnp.asarray(nu))).real
-    return np.array([2 * np.trapezoid(H * np.cos(2 * np.pi * nu * ti), nu)
+    H = np.asarray(transfer(jnp.asarray(nu)))
+    return np.array([2 * np.trapezoid((H * np.exp(2j * np.pi * nu * ti)).real, nu)
                      for ti in np.atleast_1d(t)])
 
 
@@ -94,8 +103,20 @@ def masked_optics(nu, r):
 # the masked fiber ⊗ G for r = 1, then scaled to unit FWHM
 fwhm_masked = fwhm_symmetric(lambda t: profile_from_transfer(lambda nu: masked_optics(nu, 1.0), t), 1.0)
 r_masked = 1 / fwhm_masked
+
+
+def slit_optics(nu, w, offset=0.0, seeing=SEEING):
+    """Seeing of FWHM ``seeing`` w through a slit of width w, from a source at ``offset``, ⊗ G of σ = SLIT_OPTICS w."""
+    return (kernels.slit_transfer(nu, seeing * w / SIGMA_TO_FWHM, w / 2, offset)
+            * kernels.gaussian_transfer(nu, SLIT_OPTICS * w))
+
+
+# the slit ⊗ G for w = 1, then scaled to unit FWHM
+fwhm_slit = fwhm_symmetric(lambda t: profile_from_transfer(lambda nu: slit_optics(nu, 1.0), t), 1.0)
+w_slit = 1 / fwhm_slit
 print(f"Gauss-Hermite σ = {sigma_gh:.5f}; rotation v sin i = {vsini:.5f}; "
-      f"masked fiber ⊗ G: FWHM = {fwhm_masked:.5f} r, so r = {r_masked:.5f}")
+      f"masked fiber ⊗ G: FWHM = {fwhm_masked:.5f} r, so r = {r_masked:.5f}; "
+      f"slit ⊗ G: FWHM = {fwhm_slit:.5f} w, so w = {w_slit:.5f}")
 
 # %%
 t = np.linspace(-2, 2, 2001)
@@ -111,6 +132,8 @@ INSTRUMENTAL = [
     ("Fiber LSF\n(Robertson)", profile_from_transfer(lambda nu: kernels.fiber_transfer(nu, 1.0), t)),
     ("Masked fiber ⊗ G\na = 2r/3, " r"$\sigma_G$" " = r/15",
      profile_from_transfer(lambda nu: masked_optics(nu, r_masked), t, 40.0)),
+    ("Seeing in a slit ⊗ G\nFWHM 0.6 w, " r"$\sigma_G$" " = w/10",
+     profile_from_transfer(lambda nu: slit_optics(nu, w_slit), t)),
 ]
 SAMPLED = [
     (f"Generalized Gaussian\nβ = {BETA_GG}", kernels.generalized_gaussian_profile(t, 1.0, BETA_GG)),
@@ -138,10 +161,10 @@ for _, row in ROWS:
 
 # %%
 gauss = np.asarray(kernels.gaussian_profile(t, sigma))
-fig = plt.figure(figsize=(7.0, 7.4))
+fig = plt.figure(figsize=(7.6, 7.4))
 subfigs = fig.subfigures(3, 1)
 for r, (subfig, (heading, row)) in enumerate(zip(subfigs, ROWS)):
-    axes = subfig.subplots(1, 4)
+    axes = subfig.subplots(1, 5)
     subfig.subplots_adjust(left=0.09, right=0.98, top=0.76, bottom=0.2, wspace=0.12)
     subfig.suptitle(heading, x=0.02, y=0.99, ha="left", va="top", fontsize=9,
                     fontweight="bold")
@@ -204,6 +227,7 @@ PANELS = [
          r"$\propto\nu^{-3/2}$"),
         ("fiber LSF", kernels.fiber_transfer(nu_j, 1.0), None),
         ("masked fiber ⊗ G", masked_H, None),
+        ("seeing in a slit ⊗ G", slit_optics(nu_j, w_slit), None),
     ]),
 ]
 
@@ -239,7 +263,7 @@ save(fig, "kernels_transfer.png")
 for title, curves in PANELS:
     for name, H, _ in curves:
         env = envelope(H)
-        print(f"{name:20s}" + "  ".join(f"ν={v:g}: {env[nu.searchsorted(v)]:.1e}" for v in (2, 10, 50)))
+        print(f"{name:22s}" + "  ".join(f"ν={v:g}: {env[nu.searchsorted(v)]:.1e}" for v in (2, 10, 50)))
 
 # %% [markdown]
 # ## Properties quoted in the text
@@ -369,6 +393,96 @@ dH = jax.grad(H_of)
 for eps in (1e-2, 1e-4, 1e-6):
     print(f"r − a = {eps:.0e}: H(r) − H(a) = {float(H_of(1.0) - H_of(1 - eps)):.2e}, "
           f"dH/da = {float(dH(1 - eps)):.2e} (and {float(dH(1 + eps)):.1f} at a = r + {eps:.0e})")
+
+# %% [markdown]
+# ## Seeing clipped by a slit
+#
+# A point source's seeing, summed along a slit of width w and cut off at the slit's
+# edges. Left: the seeing, of FWHM 0.6 w; the light the slit passes from a source
+# at its center, and from one w/4 off center; and the filled slit, the top-hat of
+# width w that arc lamps and sky lines see. Right: each convolved with the optics'
+# Gaussian G, of σ = w/10. Offsets t are from the slit's center, in units of w, and
+# each profile has unit area. The off-center source's kernel is asymmetric, and its
+# mean, marked, is the wavelength error of its lines.
+
+# %%
+w = 1.0
+s_off = SLIT_OFFSET * w
+sig_see = SEEING * w / SIGMA_TO_FWHM
+ts = np.linspace(-1.0, 1.0, 1001)
+optics = lambda nu: kernels.gaussian_transfer(nu, SLIT_OPTICS * w)
+SLIT_CURVES = [
+    ("seeing, FWHM 0.6 w", kernels.gaussian_profile(ts, sig_see),
+     lambda nu: kernels.gaussian_transfer(nu, sig_see) * optics(nu), GRAY, "-"),
+    ("source at the center", kernels.slit_profile(ts, sig_see, w / 2),
+     lambda nu: slit_optics(nu, w), COLORS[0], "-"),
+    ("source w/4 off center", kernels.slit_profile(ts, sig_see, w / 2, s_off),
+     lambda nu: slit_optics(nu, w, s_off), COLORS[1], "-"),
+    ("filled slit (arcs, sky)", kernels.tophat_profile(ts, w),
+     lambda nu: kernels.tophat_transfer(nu, w) * optics(nu), COLORS[2], "--"),
+]
+mean_off = float(kernels.slit_mean(sig_see, w / 2, s_off))
+fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.6), sharey=True)
+for name, k, transfer, c, ls in SLIT_CURVES:
+    axes[0].plot(ts, np.asarray(k), color=c, ls=ls, lw=1.3, label=name)
+    axes[1].plot(ts, profile_from_transfer(transfer, ts), color=c, ls=ls, lw=1.3)
+# the off-center source's mean, a short mark above the axis with a direct label
+axes[1].plot([mean_off, mean_off], [0.0, 0.12], color=COLORS[1], lw=1.3)
+axes[1].text(mean_off - 0.03, 0.06, f"mean {mean_off:.3f} w", color=TEXT, fontsize=7.5,
+             ha="right", va="center")
+axes[0].set_title("the light that enters the slit")
+axes[1].set_title("convolved with the optics' Gaussian, σ = w/10")
+for ax in axes:
+    ax.set_xlabel("t / w")
+    ax.set_xlim(-1.0, 1.0)
+    for edge in (-0.5, 0.5):
+        ax.axvline(edge, color=GRAY, lw=0.6, ls=":")
+axes[0].set_ylabel("K × w")
+axes[0].set_ylim(-0.03, 2.0)
+handles, labels = axes[0].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.02))
+fig.tight_layout(rect=(0, 0.08, 1, 1))
+save(fig, "slit.png")
+
+# how much narrower a point source's LSF is than the filled slit's, how much of the
+# seeing the slit passes (source at the center), and where an off-center source's
+# lines fall (its mean, per unit offset), against the seeing's FWHM per unit w
+filled_optics = lambda nu: kernels.tophat_transfer(nu, w) * optics(nu)
+fwhm_filled = fwhm_symmetric(lambda t: profile_from_transfer(filled_optics, t), 1.0)
+print(f"filled slit ⊗ G: FWHM = {fwhm_filled:.4f} w")
+print("seeing FWHM / w   LSF FWHM / filled slit's   light passed   mean / s (s = w/4)")
+for see in (0.4, 0.6, 0.8, 1.0, 1.5, 3.0):
+    point = lambda nu, see=see: slit_optics(nu, w, seeing=see)
+    ratio = fwhm_symmetric(lambda t: profile_from_transfer(point, t), 1.0) / fwhm_filled
+    sig = see * w / SIGMA_TO_FWHM
+    passed = erf(w / 2 / (np.sqrt(2) * sig))
+    print(f"{see:15.1f}   {ratio:22.3f}   {passed:12.3f}   "
+          f"{float(kernels.slit_mean(sig, w / 2, s_off)) / s_off:18.3f}")
+
+# %% [markdown]
+# ### Accuracy of the closed form
+#
+# `slit_transfer` writes erf of a complex argument with the Faddeeva function,
+# whose growing factors cancel analytically. Where erf itself does not overflow
+# (2π²σ²ν² < 600), SciPy's complex erf gives a reference. The closed form loses
+# digits as the seeing broadens past the slit: the slit then passes a small share
+# A ≈ 0.8 a/σ of the light, and the Faddeeva function's own error is divided by it.
+
+# %%
+def slit_erf(nu, sig, a, s):
+    """`slit_transfer` as written with erf of a complex argument (SciPy), for small 2π²σ²ν²."""
+    r2 = np.sqrt(2) * sig
+    z = lambda e: (e + 2j * np.pi * sig**2 * nu) / r2
+    num = np.exp(-2 * (np.pi * sig * nu)**2) * (erf(z(a - s)) - erf(z(-a - s)))
+    return np.exp(-2j * np.pi * nu * s) * num / (erf((a - s) / r2) - erf((-a - s) / r2))
+
+
+nu_c = np.linspace(0.0, 2.0, 401)
+for ratio in (0.3, 1, 3, 10, 30, 100, 1000):
+    ok = 2 * (np.pi * ratio * nu_c)**2 < 600
+    err = max(np.max(np.abs(np.asarray(kernels.slit_transfer(jnp.asarray(nu_c[ok]), ratio, 1.0, s))
+                            - slit_erf(nu_c[ok], ratio, 1.0, s))) for s in (0.0, 0.5))
+    print(f"σ = {ratio:6g} a: within {err:.1e} of the erf form (ν a up to {nu_c[ok].max():.2f})")
 
 # %% [markdown]
 # ## Readings of a sampled kernel
