@@ -27,13 +27,66 @@ minutes (`~/miniforge3/envs/grasp/bin/python -m pytest`).
 
 **Phase 2 (the manual) is nearly done:** overview, glossary, sampling,
 kernels, LSF and PRF, usage, methods, accuracy, C3K and references are
-written, with seven notebooks and their figures. Left: the ringing figures.
+written, with eight notebooks and their figures (the ringing figures,
+2026-12-29, were the last). Left: a read for consistency, and the
+pedagogical document (`TODO.md`).
 
 **Phase 3:** the timing benchmarks are ported and run (`doc/benchmarks.md`).
-**Next:** the rest of Phase 3, and the open questions in §6.
+**Next:** see the handoff below.
 
 **Workflow:** branches merged locally into `main` with `--no-ff`, then
 pushed; no pull requests (the user, 2026-12-29).
+
+## Handoff: the next session starts here (2026-12-29)
+
+**Read first:** `CLAUDE.md`; `README.md` (the goals); this plan (design
+D1–D12, §5 decisions); `TODO.md` (what is left, the open questions, and
+what is not yet requested); `doc/port.md` (every departure
+from the prototype `~/Projects/smooth`, and why); `doc/dev-history.md`;
+`doc/README.md` (the manual's map). For prose, follow the writing-style
+skill (`~/.claude/skills/writing-style/SKILL.md`); for figures, the dataviz
+skill and `doc/notebooks/figstyle.py` (the palette in fixed order, one color
+per reading in every figure).
+
+**How to work here:**
+
+- Env: `~/miniforge3/envs/grasp/bin/python` (grasp installed editable;
+  astro-sedpy for the timing comparison only). Tests:
+  `python -m pytest` (522, about 3.5 minutes). Benchmarks: `pytest -m timing`
+  (417 cases, about 15 minutes; run on an idle machine, never beside other
+  tests or agents; results in the gitignored `tests/timing_results/`).
+
+- Notebooks are `# %%` scripts, the source of truth; build and run one with
+  `cd doc/notebooks && python make_notebook.py <name>.py`, which writes the
+  `.ipynb` (committed, with outputs) and the figures in `doc/figures/`.
+
+- `tests/test_docs.py` runs every code block of `doc/usage.md`, so editing
+  that page can break the suite. `doc/overview.md` quotes the printed
+  output of `notebooks/overview.ipynb`.
+
+- Every number in the manual comes from a test or a notebook; re-measure
+  rather than estimate, and say where it comes from.
+
+- Record any departure from smooth in `doc/port.md`; superseded designs of
+  grasp's own in `doc/dev-history.md`. Defaults and interface choices are
+  the user's: measure, recommend, and ask.
+
+- Git: one branch per task; `git status` first, and stage only the files
+  the task touched (`sandbox/` is the user's, untracked: leave it); commit
+  messages start with `[Area]`; **ask the user before merging into `main`
+  (`--no-ff`) and before pushing** to `origin`; no pull requests.
+
+- The shell is zsh: an unquoted variable holding several words is one
+  argument, not several.
+
+- Regenerating the test truths (`tests/data/make_test_data.py`, about 30
+  minutes) needs the C3K HDF5 file and the NIRSpec FITS tables listed in
+  `tests/data/README.md`; nothing planned needs it.
+
+**What is left** is in `TODO.md`. In the order recommended: the a-priori
+error estimate, the speedups, the manual's read for consistency and its
+pedagogical form; then the open questions. Ask before building anything
+under "Not requested yet".
 
 ## 1. The core idea: one pipeline for every kernel
 
@@ -274,7 +327,7 @@ and the readings, kernels, the LSF and the PRF, usage for common input and
 output cases (run by `tests/test_docs.py`), methods, accuracy and the knobs.
 The few numbers the manual first quoted from the prototype were re-measured
 on grasp (`notebooks/sampling.ipynb`), and the knobs timed
-(`notebooks/accuracy.ipynb`). Left: the ringing figures.
+(`notebooks/accuracy.ipynb`). Left: `TODO.md`, Manual.
 
 ### Phase 3: speed and accuracy reports
 
@@ -285,11 +338,8 @@ on grasp (`notebooks/sampling.ipynb`), and the knobs timed
   development-only dependency) is timed for scale. Found while running
   them: the pixel reading's sawtooth took 4 s to build at 10⁶ by
   spreading, now in closed form on a lattice (0.23 s).
-- **Left:** an a-priori error estimate from the plan (`Smoother.summary`);
-  the speedups the benchmarks point to (doc/benchmarks.md, What follows):
-  segment sums of the exact evaluation, which build 3.6 times slower than
-  the cubic's, the banded build's exponentials and the spreading build;
-  a GPU run.
+- **Left:** `TODO.md`, Accuracy and speed: an a-priori error estimate,
+  the speedups the benchmarks point to, and a GPU run.
 
 ## 5. Decisions
 
@@ -319,10 +369,5 @@ on grasp (`notebooks/sampling.ipynb`), and the knobs timed
 
 ## 6. Open questions
 
-1. **Output projections.** Point samples are values, not projections: a
-   smoothed spectrum undersampled by its output grid aliases. An output
-   that is the best approximation under a given reading (e.g. low-passed at
-   the output's Nyquist before sampling) is possible; is it wanted?
-2. **DESI resolution matrices** as a PRF given per pixel (deferred in
-   smooth; needs test data).
-
+The open questions, and the features not yet requested, are kept in
+`TODO.md`.
