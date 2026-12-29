@@ -154,7 +154,9 @@
 
 ## Accuracy and speed (Phase 3)
 
-- [ ] An a-priori error estimate, which the README asks for ("some kind of estimate of the error induced by the chosen algorithm or kernel size").
+- [x] An a-priori error estimate, which the README asks for ("some kind of estimate of the error induced by the chosen algorithm or kernel size").
+
+  - **Done (2026-12-29):** `Smoother.accuracy(**params)`, printed by `summary()`; `grasp.accuracy`; `doc/accuracy.md`, An a-priori estimate. Each bound is `2 ∫ |V Φ H| E dν` for the step's error factor E, on the narrowest line the input can hold. The user chose the worst case the bounds allow as the default, overridable by the call's parameters, and the narrowest input line (the input's own resolution, else one sample) as the reference. Measured, the bounds are within 1.04–1.8 times the errors (`tests/test_accuracy.py`).
 
   - **What.** Bounds from the formulas in `doc/accuracy.md`, computed from the plan and reported by `Smoother.summary()` or a method of its own: the output evaluation (`(5/128)(δ/σ)⁴` for the cubic, `δ²/(8σ²)` linear, about 1e-11 exact), ringing (what the working grid cuts off, `2 ∫_N^∞ |F H| dν`; `doc/methods.md`, Ringing), the knots under an LSF in λ, the taper near a band-limited window's ends, and, as a note rather than an error, how far the reading is from the band-limited one (`h²/(12σ_t²)` for straight lines) and point samples from pixel averages (`Δ²/(24σ²)`).
 
@@ -171,6 +173,8 @@
   - **The banded build's exponentials:** one per node and Gauss-Legendre point for a Gaussian LSF (37 µs per pixel at 10⁶, w = 20), and one complex one per node and frequency for a PRF (137 µs per pixel). Fewer points per pixel, or a closed form where σ hardly changes across a pixel.
 
   - **The spreading build off a lattice:** 4–5 s at 10⁶, about 52 weights per sample for straight lines and 104 for the cubic spline.
+
+- [ ] Extend the knots a few intervals past the end outputs. Within about 6 knot intervals of the first and last outputs, the not-a-knot spline errs 6–9 times more than in the interior, where the a-priori bound holds (`tests/test_accuracy.py`, test_bounds_hold_on_knots: 1.2e-6 against 1.9e-7 at 8 knots per σ). Six more knots at each end would bring the end outputs to the interior's accuracy, at the cost of needing the input to cover `6σ/knots_per_sigma` more at each end (0.75σ at the default), which could refuse a setup that now just covers its outputs. Ask before changing.
 
 - [ ] Optionally, segment sums of the cubic and linear interpolants from the B-spline's tabulated moments, as the exact evaluation's now are: they build more slowly than it (0.85 s at 10⁶ for the cubic from `h/4`, against 0.41 s).
 

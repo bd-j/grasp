@@ -297,6 +297,26 @@ With σ = 1.6 samples, the cubic from `h/4` is within 2.6e-7 of the exact
 value (the continuum is about 1), from `h/8` within 1.6e-8 and from `h/16`
 within 1.1e-9: each halving of the step gains a factor of about 16.
 
+`accuracy()` bounds these errors before any call, and `summary()` prints
+the bounds ([`accuracy.md`](accuracy.md), An a-priori estimate):
+
+```python
+for upsample in (4, 8, 16):
+    smoother = Smoother(Samples(star["wave"]), outputs, interpolation="cubic",
+                        upsample=upsample, **narrow)
+    bounds = smoother.accuracy()
+    print(f"cubic from h/{upsample}: at most {bounds['output']:.1e}")
+print(bounds["reference"])
+```
+
+The bounds are 1.3e-6, 8.0e-8 and 5.0e-9, about five times the errors on
+the solar spectrum: they are quoted for a single value one sample wide, the
+sharpest line the input can hold, and C3K's lines are wider. An input that
+gives its own resolution (`sigma_v=`) is bounded on a line of that width
+instead. With kernels in the bounds, `accuracy()` takes the worst case they
+allow, σ_v at its smallest; `smoother.accuracy(sigma_v=50.0)` evaluates the
+bounds at a given value instead.
+
 ## Kernels beyond the named ones
 
 The `Smoother` names a fixed set of kernels. Others, such as a measured LSF

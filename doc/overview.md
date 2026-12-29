@@ -106,7 +106,8 @@ call is then compiled once and is differentiable in the flux and every
 bounded parameter, and maps over batches of spectra or parameters with
 `jax.vmap`. Outside its bounds a call returns NaN, so that a fit that strays
 there fails loudly rather than silently. `smoother.summary()` states what
-the plan assumes and does, for example:
+the plan assumes and does, and bounds its errors
+([`accuracy.md`](accuracy.md), An a-priori estimate), for example:
 
 ```text
 Input (rest frame):
@@ -125,6 +126,11 @@ Method:
   (pixels.PixelPlan)
   pixels: integrated over each pixel (segment sums)
   outputs evaluated exactly (band-limited, by Kaiser-Bessel interpolation)
+Accuracy (a-priori bounds, as fractions of the reference line's depth;
+Smoother.accuracy):
+  the worst case in the bounds (sigma_v = 0), on a single value one sample
+  wide (h = 0.9993 km/s), of unit depth
+  cut-off (ringing) 0.0e+00, output evaluation 3.0e-11: at most 3.0e-11
 ```
 
 Common cases are worked through in [`usage.md`](usage.md).

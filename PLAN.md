@@ -22,8 +22,9 @@ readings (cubic; pixels flat or band-limited), the band-limited output
 interpolation, the masked fiber and the description objects; the `Smoother`
 is built on them, with `summary()`. smooth's tests are ported (every
 asserted value agrees with smooth's to four digits), and new tests cover the
-readings, the objects and the manual's examples: 522 tests in about three and a half
-minutes (`~/miniforge3/envs/grasp/bin/python -m pytest`).
+readings, the objects, the a-priori bounds and the manual's examples: 542
+tests in about three and a half minutes
+(`~/miniforge3/envs/grasp/bin/python -m pytest`).
 
 **Phase 2 (the manual) is nearly done:** overview, glossary, sampling,
 kernels, LSF and PRF, usage, methods, accuracy, C3K and references are
@@ -31,8 +32,10 @@ written, with eight notebooks and their figures (the ringing figures,
 2026-12-29, were the last). Left: a read for consistency, and the
 pedagogical document (`TODO.md`).
 
-**Phase 3:** the timing benchmarks are ported and run (`doc/benchmarks.md`).
-**Next:** see the handoff below.
+**Phase 3 is done but for a GPU run:** the timing benchmarks are ported
+and run (`doc/benchmarks.md`), the builds they pointed to are faster, and
+`Smoother.accuracy()` bounds a plan's errors a priori (D13). **Next:** see
+the handoff below.
 
 **Workflow:** branches merged locally into `main` with `--no-ff`, then
 pushed; no pull requests (the user, 2026-12-29).
@@ -52,7 +55,7 @@ per reading in every figure).
 
 - Env: `~/miniforge3/envs/grasp/bin/python` (grasp installed editable;
   astro-sedpy for the timing comparison only). Tests:
-  `python -m pytest` (522, about 3.5 minutes). Benchmarks: `pytest -m timing`
+  `python -m pytest` (542, about 3.5 minutes). Benchmarks: `pytest -m timing`
   (417 cases, about 15 minutes; run on an idle machine, never beside other
   tests or agents; results in the gitignored `tests/timing_results/`).
 
@@ -83,10 +86,10 @@ per reading in every figure).
   minutes) needs the C3K HDF5 file and the NIRSpec FITS tables listed in
   `tests/data/README.md`; nothing planned needs it.
 
-**What is left** is in `TODO.md`. In the order recommended: the a-priori
-error estimate, the speedups, the manual's read for consistency and its
-pedagogical form; then the open questions. Ask before building anything
-under "Not requested yet".
+**What is left** is in `TODO.md`. In the order recommended: the manual's
+read for consistency and its pedagogical form; extending the knots past
+the end outputs (ask first); then the open questions. Ask before building
+anything under "Not requested yet".
 
 ## 1. The core idea: one pipeline for every kernel
 
@@ -285,6 +288,22 @@ Runtime: numpy, scipy, jax. Development (`environment.yml`, env `grasp`):
 pytest, ipython, jupyterlab, nbconvert, matplotlib (notebooks only), h5py
 and astropy (`tests/data/make_test_data.py` only).
 
+### D13. A-priori error bounds
+
+`Smoother.accuracy(**params)` bounds the errors a plan makes, and
+`summary()` prints them (`grasp.accuracy`; doc/accuracy.md, An a-priori
+estimate). Each is `2 ∫ |V Φ H| E dν`: the reference line's values'
+transform V, the reading Φ, the kernels' product H, and the step's error
+factor E (the cut-off above the working grid's Nyquist frequency; the
+output interpolation, `2(1 − T)`; banded sums' aliases; the knots). The
+reference line is the narrowest the input can hold, of unit depth: its own
+resolution, else one sample. By default the kernels are the worst case the
+bounds allow, σ_v at its smallest and no others, since any kernel of
+positive profile and unit area only lowers the bounds; the call's
+parameters evaluate them elsewhere. Measured, the bounds are within
+1.04–1.8 times the errors, except within about 6 knot intervals of the end
+outputs, where the knots' spline errs up to 10 times more.
+
 ## 3. Layout
 
 ```text
@@ -298,6 +317,7 @@ src/grasp/
   instrument.py   LSF, PRF (D2)
   fft.py          FFTPlan: readings, redshift, kernels, output interpolation
   pixels.py       PixelPlan: fused pixels, segment sums, point samples
+  accuracy.py     a-priori error bounds in Fourier space (D13)
   direct.py       BandedPlan: LSFs and PRFs in λ (D7)
   stitched.py     StitchedPlan: one spectrum per segment
   smoother.py     Smoother: named kernels and bounds, plan by rule, jitted call
@@ -338,8 +358,14 @@ on grasp (`notebooks/sampling.ipynb`), and the knobs timed
   development-only dependency) is timed for scale. Found while running
   them: the pixel reading's sawtooth took 4 s to build at 10⁶ by
   spreading, now in closed form on a lattice (0.23 s).
-- **Left:** `TODO.md`, Accuracy and speed: an a-priori error estimate,
-  the speedups the benchmarks point to, and a GPU run.
+- **Faster builds** (done, 2026-12-29), with the same weights to rounding
+  or closer to exact: segment sums of the exact evaluation from the
+  window's tabulated moments (3.0 → 0.41 s at 10⁶), spreading's moments
+  once per piece end (4.1–5.0 → 1.3–2.0 s), banded sums on Gauss-Legendre
+  sub-intervals of one σ and by Horner's rule over frequencies (Gaussian
+  LSF 2.0 → 1.4 s, PRF 7.3 → 1.4 s); the calls are unchanged.
+- **A-priori error bounds** (done, 2026-12-29): D13.
+- **Left:** a GPU run (`TODO.md`).
 
 ## 5. Decisions
 
@@ -366,6 +392,11 @@ on grasp (`notebooks/sampling.ipynb`), and the knobs timed
   for point samples and fused pixels, 4.3 against 4.7 ms for segment sums,
   on 100,000 samples; for the other readings it would cost 1.6–2 times the
   cubic's (`doc/accuracy.md`).
+
+- **A-priori error bounds** (the user, 2026-12-29): evaluated by default at
+  the worst case the bounds allow, overridable by the call's parameters;
+  quoted for the narrowest line the input can hold (its own resolution,
+  else one sample wide).
 
 ## 6. Open questions
 

@@ -47,6 +47,12 @@ manual.
   *Why:* the README asks that assumptions be exposed to the user; a plan
   chosen by rule should say which rule it followed.
 
+- **`Smoother.accuracy()`.** A new method, whose result `summary()` also
+  prints: a-priori bounds on the plan's errors, from the reference line's
+  transform in Fourier space (`grasp.accuracy`; doc/accuracy.md). *Why:*
+  the README asks for "some kind of estimate of the error induced by the
+  chosen algorithm or kernel size".
+
 - **No sedpy drop-in.** smooth's `grasp.smoothspec` (`compat.py`) and its
   tests are not ported. *Why:* the user's choice (2026-12-23); the README
   says sedpy's API need not be matched. It can return as `grasp.compat` if

@@ -20,7 +20,8 @@ rule:
   instrument by banded sums;
 - otherwise: `pixels.PixelPlan`, in velocity, one FFT.
 
-`Smoother.summary` states every assumption and choice the plan made.
+`Smoother.summary` states every assumption and choice the plan made, and
+`Smoother.accuracy` bounds its errors a priori (`grasp.accuracy`).
 Kernels of other shapes, and kernels of constant width in λ applied by FFT,
 go through the plans directly.
 """
@@ -29,8 +30,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from grasp import kernels
-from grasp.direct import KNOTS_PER_SIGMA, NSIGMA, BandedPlan
+from grasp import accuracy, kernels, readings
+from grasp.direct import KNOTS_PER_SIGMA, NSIGMA, BandedPlan, effective_sigma, profile
 from grasp.grids import lattice, to_coord
 from grasp.instrument import LSF, PRF
 from grasp.pixels import PixelPlan
@@ -38,7 +39,7 @@ from grasp.resolution import CKMS, subtract_quadrature
 from grasp.sampling import Pixels, Samples, Stitched
 from grasp.stitched import StitchedPlan
 
-__all__ = ["BOUNDS", "H_BOUND_MAX", "Smoother"]
+__all__ = ["ACCURACY_POINTS", "BOUNDS", "H_BOUND_MAX", "Smoother"]
 
 # the parameters a Smoother takes bounds for: the largest σ_v, v sin i and ζ
 # (km/s), the largest |h₃| and |h₄|, and the range of z. ε needs none: it is
@@ -47,6 +48,8 @@ BOUNDS = ("sigma_v", "vsini", "zeta", "h3", "h4", "z")
 # the largest bound on |h₃| or |h₄|: far beyond observed profiles (|h| ≲ 0.15),
 # and well short of h₄ = −4/√6, where the series' area vanishes
 H_BOUND_MAX = 0.5
+# `Smoother.accuracy` evaluates its bounds at this many wavelengths across the outputs
+ACCURACY_POINTS = 9
 
 
 class Smoother:
@@ -309,6 +312,175 @@ class Smoother:
             out = self.plan(flux, self._transfer(self.plan.nu, params, self._sigma_in[0]), z, mean)
         return jnp.where(ok, out, jnp.nan)
 
+    def accuracy(self, **params):
+        """A-priori bounds on this plan's errors, as fractions of a reference line's depth.
+
+        The reference line is the narrowest the input can hold, of unit
+        depth: a Gaussian of the input's own resolution, or a single value
+        one sample wide if it gives none. Each bound is the largest error
+        that one step of the plan can make on it, at any output, from its
+        transform in Fourier space (`grasp.accuracy`; doc/accuracy.md, An
+        a-priori estimate). The bounds are evaluated at `ACCURACY_POINTS`
+        wavelengths across the outputs, and in each segment of a stitched
+        input, and the largest is reported.
+
+        Parameters
+        ----------
+        **params : float, optional
+            Kernel parameters, by name, as the call takes them (``z`` has no
+            effect), at which to evaluate the bounds. By default, and for any
+            not given, the worst case the bounds allow: σ_v at its smallest
+            valid value (0, or what the input's resolution requires), and no
+            Gauss-Hermite terms, rotation or macroturbulence. Every kernel
+            whose transfer function is at most 1 in modulus, as one of
+            positive profile and unit area is, can only lower the bounds.
+
+        Returns
+        -------
+        bounds : dict
+            ``"params"``: the kernel parameters used. ``"reference"``: the
+            reference line, in words. ``"cutoff"``: what the working grid's
+            Nyquist frequency cuts off (Gibbs ringing). ``"output"``: the
+            evaluation of the outputs (the interpolation, or banded sums and
+            their knots, whose bound holds away from the end outputs; within
+            about 6 knot intervals of them it may be exceeded up to 10 times).
+            ``"total"``: their sum. ``"reading"``: how far the
+            input's reading is from the band-limited reading of the same
+            values, which is a modeling choice, not an error. ``"samples"``:
+            for `Samples` outputs, how far they are from averages over pixels
+            of their spacing; None for `Pixels` outputs.
+
+        Raises
+        ------
+        TypeError
+            If a parameter is not one this Smoother takes, or ``vsini`` is
+            given without ``epsilon``.
+        ValueError
+            If a parameter is outside its bounds, or σ_v is below the
+            smallest the input's resolution allows.
+        """
+        if extra := set(params) - self._names:
+            raise TypeError(f"no bounds for {sorted(extra)}: this Smoother takes "
+                            f"{sorted(self._names)}")
+        if ("vsini" in params) != ("epsilon" in params):
+            raise TypeError("give vsini and epsilon together")
+        # the smallest valid σ_v: the velocity Gaussian must be at least the
+        # input's widest resolution, which it then loses
+        widest = max((s for s in self._sigma_in if s is not None), default=0.0)
+        s_lsf = 0.0 if self._lsf_v is None else self._lsf_v.sigma_v
+        sigma_min = float(np.sqrt(max(widest**2 - s_lsf**2, 0.0)))
+        params = {name: float(value) for name, value in params.items() if name != "z"}
+        if "sigma_v" in self._bounds:
+            params.setdefault("sigma_v", sigma_min)
+        for name, value in params.items():
+            high = 1.0 if name == "epsilon" else self._bounds[name]
+            low = -high if name in ("h3", "h4") else (sigma_min if name == "sigma_v" else 0.0)
+            if not low <= value <= high:
+                raise ValueError(f"{name} = {value} is outside [{low:.6g}, {high:.6g}]")
+
+        parts = ([(self.source.segments[i], plan, self._sigma_in[i])
+                  for i, plan, *_ in self.plan._parts] if self._stitched
+                 else [(self.source, self.plan, self._sigma_in[0])])
+        out = dict(cutoff=0.0, output=0.0, reading=0.0,
+                   samples=0.0 if isinstance(self.target, Samples) else None)
+        references = []
+        for source, plan, sigma_in in parts:
+            for key, value in self._part_accuracy(source, plan, sigma_in, params):
+                if key == "reference":
+                    references.append(value)
+                else:
+                    out[key] = max(out[key], value)
+        # the narrowest reference line: its σ, and the spacing and unit of its input
+        sigma_ref, h, unit = min(references)
+        reference = (f"a single value one sample wide (h = {h:.4g} {unit}), of unit depth"
+                     if sigma_ref == 0 else
+                     f"a Gaussian line of the input's own resolution, σ = {sigma_ref:.4g} "
+                     f"{unit}, of unit depth")
+        return dict(params=params, reference=reference, cutoff=out["cutoff"],
+                    output=out["output"], total=out["cutoff"] + out["output"],
+                    reading=out["reading"], samples=out["samples"])
+
+    def _part_accuracy(self, source, plan, sigma_in, params):
+        """`accuracy`'s bounds for one plan, as ``(key, value)``, at wavelengths across its outputs."""
+        fft = plan.plan
+        kind, h, reading = fft.kind, fft.h, fft.reading
+        unit = "km/s" if kind == "velocity" else "Å"
+        nyquist = 0.5 / fft.dx
+        banded = isinstance(plan, BandedPlan)
+        lo, hi = self._z_range
+        centers = plan.centers
+        # the input's resolution, and the instrument's Gaussian less it (banded)
+        table = source.resolution_table((centers[0] / (1 + hi), centers[-1] / (1 + lo)))
+        if banded:
+            sigma_eff = effective_sigma(profile(self.instrument).sigma, table, self._z_range)
+        # the velocity Gaussian the FFT applies, less the input's resolution
+        g = self._gaussian(params)
+        g = float(np.sqrt(max((0.0 if g is None else float(g))**2 - (sigma_in or 0.0)**2, 0.0)))
+
+        # at each wavelength (in the working coordinate): the reference line's σ,
+        # the instrument's Gaussian (banded), the outputs' spacing and the knots'
+        pick = np.unique(np.linspace(0, centers.size - 1, ACCURACY_POINTS).astype(int))
+        lam = centers[pick]
+        per = CKMS / lam if kind == "velocity" else np.ones(lam.size)   # coordinate per Å
+        rest = lam / (1 + 0.5 * (lo + hi)) if kind == "velocity" else lam
+        sigma_ref = (np.zeros(lam.size) if table is None else
+                     np.interp(rest, *table) * (CKMS / rest if kind == "velocity" else 1.0))
+        s_g = sigma_eff(lam) * per if banded else np.zeros(lam.size)
+        spacing = np.gradient(centers)[pick] * per if centers.size > 1 else np.zeros(lam.size)
+        knot = (np.interp(lam, plan.knots[1:], np.diff(plan.knots)) * per
+                if banded and plan.knots is not None else np.zeros(lam.size))
+
+        # one frequency grid for them all: to the reading's band, or to where the
+        # narrowest Gaussian part leaves 1e-22, or 256 cycles per sample; in steps
+        # that resolve the kernels' widths, the samples' period and the spacings
+        width = np.hypot(g, s_g.min())
+        top = nyquist if reading in readings.BANDLIMITED else 256 / h
+        if width > 0:
+            top = min(top, 1.6 / width)
+        scale = max(h, g, s_g.max(), spacing.max(), knot.max(), params.get("vsini", 0.0),
+                    NSIGMA * params.get("zeta", 0.0) / np.sqrt(2),
+                    0.0 if self._lsf_v is None or self._lsf_v.reach is None
+                    else float(self._lsf_v.reach))
+        nu = np.arange(0.0, top + 1 / (32 * scale), 1 / (32 * scale))
+        below = nu <= nyquist
+        H = np.abs(np.asarray(self._transfer(jnp.asarray(nu), params, sigma_in)))
+        phi = np.asarray(readings.transfer(nu * h, reading))
+        if reading not in readings.BANDLIMITED:
+            band = "bandlimited-average" if reading == "constant" else "bandlimited"
+            reading_diff = np.abs(phi - np.asarray(readings.transfer(nu * h, band)))
+        if not banded and fft.interpolation != "bandlimited":
+            interpolation = accuracy.interpolation_error(nu * fft.fine_step, fft.interpolation)
+
+        for i in range(lam.size):
+            yield "reference", (sigma_ref[i], h, unit)
+            V = accuracy.line_transform(nu, h, sigma_ref[i])
+            G = np.exp(-2 * (np.pi * s_g[i] * nu)**2)
+            before = np.abs(V * phi) * H          # the line before the instrument in λ
+            F = before * G                        # the smoothed line
+            yield "cutoff", accuracy.integral(nu[~below], F[~below])
+            if banded:
+                # the trapezoid sum adds the Gaussian's aliases at m/s ± ν, s the
+                # handoff grid's step; below rounding, as measured
+                step = fft.dx / plan.factor
+                aliases = sum(np.exp(-2 * (np.pi * s_g[i] * (m / step - nu))**2)
+                              + np.exp(-2 * (np.pi * s_g[i] * (m / step + nu))**2)
+                              for m in range(1, accuracy.BANDED_ALIASES + 1))
+                output = max(accuracy.BANDED_ERROR,
+                             accuracy.integral(nu[below], (before * aliases)[below]))
+                if knot[i] > 0:
+                    error = accuracy.interpolation_error(nu * knot[i], "cubic")
+                    output += accuracy.integral(nu[below], (F * error)[below])
+            elif fft.interpolation == "bandlimited":
+                output = accuracy.KAISER_BESSEL_ERROR
+            else:
+                output = accuracy.integral(nu[below], (F * interpolation)[below])
+            yield "output", output
+            if reading not in readings.BANDLIMITED:
+                yield "reading", accuracy.integral(nu, np.abs(V) * reading_diff * H * G)
+            if isinstance(self.target, Samples) and spacing[i] > 0:
+                yield "samples", accuracy.integral(
+                    nu[below], (F * np.abs(1 - np.sinc(nu * spacing[i])))[below])
+
     def summary(self):
         """A description of every assumption and choice this plan makes, as text.
 
@@ -358,6 +530,24 @@ class Smoother:
                              "interpolation)" if fft.interpolation == "bandlimited" else
                              f"  outputs evaluated by {fft.interpolation} interpolation from a "
                              f"step of h/{fft.upsample}")
+        bounds = self.accuracy()
+        at = ", ".join(f"{name} = {value:.4g}" for name, value in bounds["params"].items())
+        lines.append("Accuracy (a-priori bounds, as fractions of the reference line's depth; "
+                     "Smoother.accuracy):")
+        lines.append(f"  the worst case in the bounds ({at or 'no traced kernels'}), on "
+                     f"{bounds['reference']}")
+        lines.append(f"  cut-off (ringing) {bounds['cutoff']:.1e}, output evaluation "
+                     f"{bounds['output']:.1e}: at most {bounds['total']:.1e}")
+        if any(getattr(plan, "knots", None) is not None for plan in
+               ([part[1] for part in self.plan._parts] if self._stitched else [self.plan])):
+            lines.append("  outputs from knots: within about 6 knot intervals of the end outputs, "
+                         "up to 10 times more")
+        if bounds["reading"]:
+            lines.append(f"  the reading differs from the band-limited one by up to "
+                         f"{bounds['reading']:.1e} (a modeling choice)")
+        if bounds["samples"] is not None:
+            lines.append(f"  point samples differ from averages over pixels of their spacing by "
+                         f"up to {bounds['samples']:.1e}")
         return "\n".join(lines)
 
 

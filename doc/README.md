@@ -15,7 +15,7 @@ those notebooks or from the tests in [`../tests`](../tests).
 | [`lsf_and_prf.md`](lsf_and_prf.md) | The line-spread function and the pixel response function; how grasp is told which it is given; output- and input-centered kernels when the resolution varies; banded sums; the input's own resolution, and an input coarser than the kernels' Gaussian part |
 | [`usage.md`](usage.md) | Worked examples of common cases, each runnable: a library at lower resolution, a galaxy through a spectrograph, a star with rotation, irregular, near-lattice, binned and stitched inputs, a PRF, gradients, the knobs |
 | [`methods.md`](methods.md) | How grasp computes, step by step: the FFT plan, the readings on and off a lattice, redshift, the window's ends, evaluating the outputs, ringing, output pixels, banded sums, stitched inputs |
-| [`accuracy.md`](accuracy.md) | What "correct" means, the test spectra, the error budget, and what each knob costs and buys |
+| [`accuracy.md`](accuracy.md) | What "correct" means, the test spectra, the error budget, the a-priori bounds (`Smoother.accuracy`), and what each knob costs and buys |
 | [`benchmarks.md`](benchmarks.md) | What each method costs on a CPU, by input size, kernel width and output density: build, compile, forward, gradient and batches (`pytest -m timing`) |
 | [`c3k.md`](c3k.md) | The C3K model spectra behind the tests: how they are made, their sampling, and what that means for smoothing them |
 | [`references.md`](references.md) | Papers grasp draws on, and what it takes from each |

@@ -146,6 +146,126 @@ the change right to 2.0e-9 of itself (`tests/test_lines.py`). Gradients and
 fits are therefore affected far less than the absolute errors suggest;
 rebuilding a plan for each parameter value loses this.
 
+## An a-priori estimate
+
+`Smoother.accuracy()` bounds the errors the plan itself makes, items 3–5
+above, before any call, and `summary()` prints the bounds. For native C3K
+under an LSF of R = 80,000 (σ = 1.6 samples), evaluated at 2000
+wavelengths by the cubic from `h/4` ([`usage.md`](usage.md), Accuracy
+against speed):
+
+```text
+Accuracy (a-priori bounds, as fractions of the reference line's depth; Smoother.accuracy):
+  the worst case in the bounds (no traced kernels), on a single value one
+  sample wide (h = 0.9993 km/s), of unit depth
+  cut-off (ringing) 0.0e+00, output evaluation 1.3e-06: at most 1.3e-06
+  point samples differ from averages over pixels of their spacing by up to 1.0e-02
+```
+
+On the solar spectrum the error is 2.6e-7, a fifth of the bound, because
+C3K's narrowest lines span 2–2.7 samples per FWHM ([`c3k.md`](c3k.md)), not
+one. With the band-limited reading, the default exact evaluation would make
+the bound 3e-11.
+
+**The reference line.** How large an error is depends on how sharp the
+spectrum is, so each bound is quoted for a reference line: the narrowest
+line the input can hold, of unit depth. If the input gives its own
+resolution, that is a Gaussian line of that dispersion; if not, it is a
+single value one sample wide, the sharpest feature any reading can hold. A
+bound is the largest error at any output, as a fraction of that line's
+depth: for a continuum-normalized spectrum, in units of the continuum, for a
+line as deep as the continuum. Wider or shallower lines err less. The bound
+is per line: where lines overlap, their errors add, in proportion to their
+depths.
+
+**The bounds, in Fourier space.** With `V(ν)` the transform of the reference
+line's values, Φ the input's reading ([`sampling.md`](sampling.md)) and H
+the product of the kernels' transfer functions, the smoothed line is
+`F = V Φ H`. A step of the plan that errs by a fraction `E(ν)` of each
+frequency's content errs at any output by at most
+
+```text
+2 ∫_0^∞ |F(ν)| E(ν) dν,
+```
+
+where each step has its own E (`grasp.accuracy`):
+
+- **The cut-off.** The working grid drops everything above its Nyquist
+  frequency N, so `E = 1` there ([`methods.md`](methods.md), Ringing).
+  Band-limited readings have nothing there to drop.
+
+- **The output evaluation.** An interpolant from a grid of step δ, of
+  transfer function T (`sinc²` for linear interpolation; the cubic
+  B-spline's, `sinc⁴/(2/3 + cos(2πνδ)/3)`), keeps `T(νδ)` of each
+  frequency's content and adds images of it weighted by `T(νδ + k)`, for
+  every integer `k ≠ 0`. Both T are positive and their images sum to 1, as
+  an interpolant's must, so `E = 2 (1 − T(νδ))`. The exact evaluation errs
+  instead by about 1e-11, taken as 3e-11.
+
+- **Banded sums.** The trapezoid sum over the handoff grid, of step s,
+  adds the aliases of the instrument's Gaussian, `Ĝ(m/s ± ν)`, to the
+  content before it. Once the Gaussian spans 1.5 steps these fall below
+  rounding, and the bound is then the 1.1e-12 measured
+  ([`lsf_and_prf.md`](lsf_and_prf.md)).
+
+- **The knots.** Outputs interpolated from knots by a cubic spline lose what
+  the cubic interpolant from a grid of the knots' spacing loses. This holds
+  away from the end outputs: within about 6 knot intervals of the first and
+  last outputs, the spline's not-a-knot end conditions let it err up to
+  about 10 times more (measured: 6–9 times).
+
+Two more figures are reported that are not errors of the plan's: how far
+the input's reading is from the band-limited reading of the same values,
+`E = |Φ − Φ_bl|`, which is a modeling choice ([`sampling.md`](sampling.md));
+and, for point samples, how far they are from averages over pixels of their
+spacing Δ, `E = |1 − sinc(νΔ)|` (item 7).
+
+**The worst case.** The bounds depend on the kernels, which change from
+call to call. By default, `accuracy()` evaluates them at the worst case the
+`Smoother`'s bounds allow: σ_v at its smallest valid value (0, or as much as
+the input's own resolution requires), and no Gauss-Hermite terms, rotation
+or macroturbulence. A kernel of positive profile and unit area has
+`|H| ≤ 1` at every frequency, so adding one can only lower the bounds. The
+worst case is therefore set by the instrument's Gaussian or by the input's
+own resolution, whichever is broader. With neither, it is the reading
+alone, and the bounds can be large: for straight lines with nothing to
+smooth their corners, they total 6% of a one-sample line's depth. Given the
+kernel parameters, as the call takes them, `accuracy()` evaluates the
+bounds there instead, e.g. `smoother.accuracy(sigma_v=50.0)` for a fit that
+never goes below 50 km/s. (The Gauss-Hermite series is not positive, and
+its `|H|` can exceed the Gaussian's slightly.) These defaults are the
+user's choice (2026-12-29).
+
+**How close they are.** Each bound against the error measured on the line
+it is quoted for (`tests/test_accuracy.py`), with h the input's spacing:
+
+| Case | error | bound |
+| --- | --- | --- |
+| one-sample dip, straight lines, cubic from `h/4`: σ_v = 0.5 h | 1.0e-4 | 1.1e-4 |
+| the same, σ_v = h | 8.0e-6 | 9.2e-6 |
+| the same, bare rotation, v sin i = 2.5 h | 9.8e-5 | 1.5e-4 |
+| the same, bare macroturbulence, ζ = 2.5 h | 1.0e-4 | 1.8e-4 |
+| lines of the input's resolution (3 samples per FWHM), band-limited, smoothed by h more: cubic from `h/2` | 6.2e-5 | 6.7e-5 |
+| the same, cubic from `h/4` | 3.6e-6 | 3.8e-6 |
+| the same, cubic from `h/8` | 2.2e-7 | 2.3e-7 |
+| the same lines under an LSF in λ of σ = 13 h, outputs every h from knots, away from the ends: 2 knots per σ | 6.3e-5 | 6.7e-5 |
+| the same, 4 knots per σ | 3.1e-6 | 3.4e-6 |
+| the same, 8 knots per σ (the default) | 1.9e-7 | 2.0e-7 |
+
+The bounds are within 1.04–1.8 times the errors. They are close because
+each integrates the very quantity that errs; they exceed the error only by
+the extent to which its frequencies fail to add in phase at its worst
+output.
+
+**What they leave out.** The window's ends (item 2), where a narrow
+kernel's error reaches 3.4e-6 near a band-limited window's ends. The
+outputs near a stitched input's jumps, which are marked not valid. Features
+sharper than the reference line: a step's transform falls only as `ν⁻¹`,
+so more of it is cut off than of a line's. An instrument's kernel K beyond
+its Gaussian factor, which only lowers the bounds if its profile is
+positive. And the input's resolution itself, which is removed exactly only
+if it is Gaussian (item 6).
+
 ## The knobs: accuracy against speed
 
 Three options trade accuracy against speed. What each costs and buys is
