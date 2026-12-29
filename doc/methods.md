@@ -134,7 +134,8 @@ Every point-value reading reproduces a straight line, but the flat reading of
 a line's pixel averages is a staircase: the line, plus a sawtooth
 `b (c_i − x)` within each pixel i of center `c_i`, for a slope b. So for
 pixels read as flat, a plan also adds that sawtooth's Fourier coefficients,
-spread once when the plan is built, times the line's slope in each call. On
+computed once when the plan is built (in closed form on a lattice, by
+spreading off one), times the line's slope in each call. On
 pixels of one width the sawtooth is periodic and any Gaussian kernel nearly
 removes it, but on pixels of uneven width it has content at low frequency:
 without it, a continuum rising by 2e-3 per pixel was missed by 3.7e-5; with
