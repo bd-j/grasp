@@ -1,0 +1,310 @@
+# Usage: common cases
+
+This page works through the cases grasp is built for, from a library smoothed
+to a lower resolution to a galaxy model observed through a spectrograph whose
+resolution varies, and the choices each involves. Every example runs as
+written on the test spectra in `tests/data` (`tests/test_docs.py` runs them
+all), which are cutouts of the C3K model library
+([`c3k.md`](c3k.md)). The concepts are in [`overview.md`](overview.md),
+[`sampling.md`](sampling.md) and [`lsf_and_prf.md`](lsf_and_prf.md).
+
+Every example starts with:
+
+```python
+import sys
+
+import jax
+jax.config.update("jax_enable_x64", True)   # grasp requires 64-bit floats
+import jax.numpy as jnp
+import numpy as np
+
+import grasp
+from grasp import LSF, PRF, Pixels, Samples, Smoother, Stitched, kernels, sigma_from_R
+
+sys.path.insert(0, "tests")
+from testdata import load_input            # the test spectra, as dicts of arrays
+```
+
+## A library at a lower resolution
+
+A native model spectrum, smoothed to R = 3000 and resampled at 2.5 samples per
+FWHM, uniform in ln λ, as a new library. A Gaussian of constant R is constant
+in velocity, so it is an `LSF(sigma_v=...)`: the instrument the new library
+represents. The output is point values, which whoever uses the library will
+read again, band-limited if they are wise.
+
+```python
+native = load_input("native_sun_cahk")          # R ≈ 300,000, 3830–4070 Å
+step = grasp.CKMS / 3000 / 2.5                    # km/s: 2.5 samples per FWHM
+new_wave = np.exp(np.arange(np.log(3880.0), np.log(4020.0), step / grasp.CKMS))
+
+library = Smoother(Samples(native["wave"]), Samples(new_wave),
+                   lsf=LSF(sigma_v=sigma_from_R(3000)))
+flux_R3000 = library(jnp.asarray(native["flux"]))
+```
+
+There are no traced parameters, so the call takes the flux alone. Native C3K
+lies on a lattice in ln λ (its stored wavelengths are rounded, which
+`snap=True`, the default, takes into account), so the default band-limited
+reading applies.
+
+## A galaxy through a spectrograph
+
+A composite stellar population at R = 15,000, broadened by a velocity
+dispersion, redshifted, and observed through DESI's LSF, whose resolving power
+rises from 2000 to 5000 across the spectrum, onto 0.8 Å pixels. The library's
+own resolution is given with the input, and is removed from the instrument's.
+
+```python
+model = load_input("composite_R15k_desi")       # R = 15,000, 3000–9950 Å
+
+
+def desi_sigma(lam):
+    """Dispersion (Å) of DESI's LSF, from its resolving power."""
+    R = np.interp(lam, [3600.0, 5780.0, 7570.0, 9824.0], [2000.0, 3200.0, 4100.0, 5000.0])
+    return lam / (grasp.SIGMA_TO_FWHM * R)
+
+
+edges = np.arange(4500.0, 6000.0, 0.8)           # observed pixel edges
+galaxy = Smoother(Samples(model["wave"], sigma_v=sigma_from_R(15_000)), Pixels(edges),
+                  lsf=LSF(sigma_lambda=desi_sigma),
+                  bounds=dict(sigma_v=400.0, z=(0.2, 0.4)))
+flux_obs = galaxy(jnp.asarray(model["flux"]), sigma_v=150.0, z=0.3)
+print(galaxy.summary())
+```
+
+The bounds say which parameters the call takes, and how far they may go: the
+plan's window must hold the widest kernel and every redshift. A call outside
+them returns NaN. The LSF varies with λ, so it is applied after the FFT by
+banded sums; `summary()` says so.
+
+## A star, with rotation and macroturbulence
+
+A native stellar spectrum near Hα, broadened by rotation and radial-tangential
+macroturbulence, and observed at R = 80,000 onto 0.1 Å pixels. Rotation's
+limb-darkening coefficient ε is given with `vsini` at each call.
+
+```python
+star = load_input("native_sun_halpha")          # 6500–6630 Å
+uves = Smoother(Samples(star["wave"]), Pixels(np.arange(6530.0, 6600.0, 0.1)),
+                lsf=LSF(sigma_v=sigma_from_R(80_000)),
+                bounds=dict(vsini=50.0, zeta=10.0))
+flux_star = uves(jnp.asarray(star["flux"]), vsini=5.0, epsilon=0.6, zeta=4.0)
+```
+
+The LSF is constant in velocity, so it joins rotation and macroturbulence in
+one FFT. The 0.1 Å pixels are wider than the LSF's FWHM (0.08 Å), so pixel
+averages, not point samples, are what matter here: point samples would miss by
+up to 60% of the local flux ([`sampling.md`](sampling.md)).
+
+## An irregularly sampled input
+
+Point values on no lattice, such as an observed spectrum or a library uniform
+in λ smoothed by kernels in velocity, cannot be read as band-limited: a plan
+refuses them, and says why. The cubic spline is the next most accurate
+reading, and straight lines the most local.
+
+```python
+rng = np.random.default_rng(1)
+keep = np.sort(rng.choice(star["wave"].size, star["wave"].size // 3, replace=False))
+wave_irregular, flux_irregular = star["wave"][keep], star["flux"][keep]
+
+try:
+    Smoother(Samples(wave_irregular), Pixels(np.arange(6530.0, 6600.0, 0.2)),
+             lsf=LSF(sigma_v=sigma_from_R(20_000)))
+except ValueError as error:
+    print(error)   # "... cannot be read as band-limited; choose a reading ..."
+
+irregular = Smoother(Samples(wave_irregular, reading="cubic"),
+                     Pixels(np.arange(6530.0, 6600.0, 0.2)),
+                     lsf=LSF(sigma_v=sigma_from_R(20_000)))
+flux_irregular_obs = irregular(jnp.asarray(flux_irregular))
+```
+
+Off a lattice, grasp takes the reading's Fourier coefficients exactly, so the
+only error is the reading's own ([`methods.md`](methods.md)).
+
+## Wavelengths near a lattice
+
+Stored wavelengths are often rounded copies of a uniform grid. Values within
+0.01 of a step of a uniform lattice are taken to lie on it by default
+(`snap=True`); if the model was computed at the stored wavelengths instead,
+say so with `snap=False`:
+
+```python
+on_lattice = Samples(native["wave"])               # rounded copies of SYNTHE's grid
+where_stored = Samples(native["wave"], snap=False)  # computed at the stored values
+```
+
+## A binned input
+
+An input given as averages over pixels, such as a library rebinned to a
+common grid, is `Pixels`. Here the bins are made from the native spectrum
+itself: a `Smoother` with no kernels and pixel outputs is a rebinning, exact
+for the input's reading.
+
+```python
+bins = np.arange(6505.0, 6625.0, 0.05)                       # 0.05 Å bins, uniform in λ
+rebin = Smoother(Samples(star["wave"]), Pixels(bins))
+binned = rebin(jnp.asarray(star["flux"]))
+
+from_bins = Smoother(Pixels(bins), Pixels(np.arange(6530.0, 6600.0, 0.2)),
+                     lsf=LSF(sigma_v=sigma_from_R(20_000)))
+flux_from_bins = from_bins(binned)
+```
+
+The bins are uniform in λ, not in ln λ, so they lie on no lattice in the
+velocity coordinate, and are read as flat within each bin (the default for
+`Pixels`). Bins of one width in ln λ could be read as band-limited instead,
+with `Pixels(edges, reading="bandlimited")`, which is far more accurate
+([`sampling.md`](sampling.md)).
+
+## An input with its own resolution
+
+A library smoothed to a resolution of its own carries it with the input, as a
+dispersion in velocity (`sigma_v`, km/s, for constant R) or in wavelength
+(`sigma_lambda`, Å, constant or a table). grasp subtracts it in quadrature:
+from the velocity Gaussian when there is no instrument in λ, or from the
+instrument's Gaussian when there is one. With no instrument, the velocity
+dispersion must be at least the input's; below it, the call returns NaN.
+
+```python
+opt = load_input("composite_R10k_opt")              # R = 10,000
+out_wave = np.exp(np.arange(np.log(4200.0), np.log(6500.0), 30.0 / grasp.CKMS))
+kinematics = Smoother(Samples(opt["wave"], sigma_v=sigma_from_R(10_000)), Samples(out_wave),
+                      bounds=dict(sigma_v=300.0))
+flux_sigma = kinematics(jnp.asarray(opt["flux"]), sigma_v=100.0)
+too_narrow = kinematics(jnp.asarray(opt["flux"]), sigma_v=10.0)   # below the input's 12.7 km/s
+assert np.isnan(too_narrow).all()
+```
+
+A resolution constant in Å in the rest frame, under an instrument in λ, is
+`(1 + z)` times broader in the observed frame. It can be removed from the
+instrument only at a fixed redshift, so with it the bounds must not include
+`z` ([`lsf_and_prf.md`](lsf_and_prf.md)).
+
+## A stitched library
+
+A library stitched from segments of different resolution and sampling, such
+as C3K's R3K library (R = 3000 below 9100 Å, R = 500 above), is described
+segment by segment. Each segment is smoothed on its own lattice, with its own
+resolution.
+
+```python
+r3k = load_input("composite_r3k_like")
+blue = r3k["wave"] < 9100.0
+library = Stitched([Samples(r3k["wave"][blue], sigma_v=sigma_from_R(3000)),
+                    Samples(r3k["wave"][~blue], sigma_v=sigma_from_R(500))])
+out_wave = np.exp(np.arange(np.log(8000.0), np.log(11000.0), 200.0 / grasp.CKMS))
+stitched = Smoother(library, Samples(out_wave), bounds=dict(sigma_v=600.0))
+flux_stitched = stitched(jnp.asarray(r3k["flux"]), sigma_v=400.0)
+print(f"{np.sum(~stitched.valid)} outputs near the jump read both segments")
+assert np.isnan(np.asarray(flux_stitched)[~stitched.valid]).all()
+```
+
+`stitched.valid` marks the outputs whose kernels reach across the jump, where
+no single kernel reproduces the truth. They are NaN (`jumps="strict"`, the
+default), so a fit that does not mask them fails loudly; with
+`Stitched([...], jumps="pad")` they are filled from the segment on their side,
+padded past the jump, and are finite but approximate.
+
+## A pixel response function, or an LSF of another shape
+
+An instrument's PRF, which already includes its pixels, is given as a `PRF`.
+For an ideal pixel of width Δ under a Gaussian LSF, the PRF is that Gaussian
+convolved with the pixel's top-hat, `K ⊗ G` with K the top-hat; so it must
+give the same pixel averages as the LSF does:
+
+```python
+G, width = 0.25, 0.2                                          # Å
+edges_prf = np.arange(6530.0, 6600.0, width)
+top_hat = PRF(sigma_lambda=G, transfer=lambda nu, lam: kernels.tophat_transfer(nu, width),
+              reach=lambda lam: np.full(np.shape(lam), width / 2))
+with_prf = Smoother(Samples(star["wave"]), Pixels(edges_prf), prf=top_hat)
+with_lsf = Smoother(Samples(star["wave"]), Pixels(edges_prf), lsf=LSF(sigma_lambda=G))
+flux = jnp.asarray(star["flux"])
+assert np.allclose(with_prf(flux), with_lsf(flux), rtol=1e-10)
+```
+
+A measured PRF, given as a table, is `PRF.from_table(t, k, sigma)`; see
+[`lsf_and_prf.md`](lsf_and_prf.md). An LSF of another shape is given the same
+way, as a kernel K convolved with a Gaussian G. A fiber-fed spectrograph whose
+fiber image is clipped by a slit mask, blurred by its optics:
+
+```python
+fiber = LSF(sigma_lambda=0.05,                                      # the optics' blur, Å
+            transfer=lambda nu, lam: kernels.masked_fiber_transfer(nu, 0.15, 0.1),
+            reach=lambda lam: np.full(np.shape(lam), 0.1))           # the mask's half-width
+masked = Smoother(Samples(star["wave"]), Pixels(np.arange(6530.0, 6600.0, 0.1)), lsf=fiber)
+flux_fiber = masked(jnp.asarray(star["flux"]))
+```
+
+## Gradients, compilation and batches
+
+A call is compiled once, the first time, and is differentiable in the flux and
+in every bounded parameter. `jax.vmap` maps it over spectra or parameters.
+
+```python
+model_flux = jnp.asarray(model["flux"])
+data = galaxy(model_flux, sigma_v=150.0, z=0.3)
+chi2 = lambda s, z: jnp.sum((galaxy(model_flux, sigma_v=s, z=z) - data)**2)
+gradient = jax.grad(chi2, argnums=(0, 1))(140.0, 0.3)
+grid = jax.vmap(lambda s: galaxy(model_flux, sigma_v=s, z=0.3))(jnp.linspace(50.0, 300.0, 8))
+```
+
+Build a `Smoother` once and reuse it for every parameter value. Its grids are
+fixed when it is built, so its small errors barely change with the
+parameters, and they cancel in the change a parameter makes, which is what a
+fit's gradient sees ([`accuracy.md`](accuracy.md)).
+
+## Accuracy against speed
+
+Three options trade accuracy against speed ([`accuracy.md`](accuracy.md)):
+
+- `interpolation=` and `upsample=`: how the outputs are evaluated from the
+  smoothed spectrum, with no instrument in λ. The cubic B-spline from a grid
+  of step `h/4` (the default) errs by at most `(5/128)(h/4σ)⁴` of a line's
+  depth, for a smoothed line of dispersion σ; `upsample=8` makes it 16 times
+  more accurate, at about twice the cost of a call;
+  `interpolation="bandlimited"` evaluates the smoothed spectrum exactly.
+
+- `knots_per_sigma=`: with an LSF in λ, outputs denser than this many per σ
+  of the LSF are interpolated from sums at knots (8 by default); `None` sums
+  every output.
+
+```python
+narrow = dict(lsf=LSF(sigma_v=sigma_from_R(80_000)))         # σ = 1.6 samples of native C3K
+outputs = Samples(np.linspace(6530.0, 6600.0, 2000))
+flux = jnp.asarray(star["flux"])
+exact = Smoother(Samples(star["wave"]), outputs, interpolation="bandlimited", **narrow)(flux)
+for upsample in (4, 8, 16):
+    cubic = Smoother(Samples(star["wave"]), outputs, upsample=upsample, **narrow)(flux)
+    print(f"cubic from h/{upsample}: {np.max(np.abs(cubic - exact)):.1e} from the exact value")
+```
+
+With σ = 1.6 samples, the cubic from `h/4` is within 2.6e-7 of the exact
+value (the continuum is about 1), from `h/8` within 1.6e-8 and from `h/16`
+within 1.1e-9: each halving of the step gains a factor of about 16.
+
+## Kernels beyond the named ones
+
+The `Smoother` names a fixed set of kernels. Others, such as a measured LSF
+constant in λ applied by FFT, go through the plans underneath, which take
+any product of transfer functions (`grasp.fft`, `grasp.pixels`,
+`grasp.direct`). For example, NGSL's LSF, a truncated Moffat profile of
+constant width in Å, as samples, on 2.747 Å pixels:
+
+```python
+from grasp.pixels import PixelPlan
+
+ngsl = load_input("native_sun_ngsl430")
+plan = PixelPlan(Samples(ngsl["wave"], reading="cubic"), Pixels(np.arange(3900.0, 4200.0, 2.747)),
+                 "wavelength", reach=41.2)
+t = np.arange(-41.2, 41.2001, 0.01)                              # Å
+moffat = kernels.moffat_profile(t, fwhm=3.54, beta=1.52, cutoff=41.2)
+flux_ngsl = plan(jnp.asarray(ngsl["flux"]), plan.sampled_transfer(t, moffat))
+```
+
+Native C3K lies on no lattice in λ, so it is read as a cubic spline here. A
+plan does not subtract an input's resolution from the caller's kernels; the
+`Smoother` does that for its own.

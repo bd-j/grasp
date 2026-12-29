@@ -1,0 +1,608 @@
+"""Smoothing kernels: real-space profiles and their Fourier transforms.
+
+Every kernel has unit area. Profiles are functions of the offset ``t`` from
+the kernel center, and transfer functions of the frequency ``nu`` in cycles
+per unit of ``t``::
+
+    H(ν) = ∫ K(t) exp(-2πiνt) dt,   H(0) = 1.
+
+Offsets, widths and frequencies share units: km/s (and s/km) for velocity
+kernels, where ``t = c Δln λ``; Å (and 1/Å) for wavelength kernels.
+
+All functions are written in JAX and are differentiable in their width
+parameters, including at zero width. See doc/kernels.md.
+"""
+
+import math
+
+import jax.numpy as jnp
+import jax.scipy.special as jss
+import numpy as np
+
+from grasp import readings
+
+__all__ = ["gaussian_profile", "gaussian_transfer", "tophat_profile", "tophat_transfer",
+           "rotation_profile", "rotation_transfer", "macroturbulence_profile",
+           "macroturbulence_transfer", "gauss_hermite_profile", "gauss_hermite_transfer",
+           "gauss_hermite_mean", "projected_circle_profile",
+           "projected_circle_transfer", "fiber_transfer", "masked_fiber_profile",
+           "masked_fiber_transfer", "generalized_gaussian_profile", "moffat_profile",
+           "sampled_transfer",
+           "FIBER_SIGMA_OVER_RADIUS", "FIBER_FWHM_OVER_RADIUS"]
+
+# trapezoid nodes for Bessel's integral in `_j1`
+_THETA = 2 * np.pi * np.arange(64) / 64
+
+
+def gaussian_profile(t, sigma):
+    """Gaussian of dispersion ``sigma``.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    sigma : float
+        Dispersion, in the units of ``t``.
+
+    Returns
+    -------
+    K : array
+    """
+    return jnp.exp(-0.5 * (t / sigma)**2) / (sigma * jnp.sqrt(2 * jnp.pi))
+
+
+def gaussian_transfer(nu, sigma):
+    """Fourier transform of `gaussian_profile`: ``exp(-2 π² σ² ν²)``.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of ``t``.
+    sigma : float
+        Dispersion; zero gives ``H = 1``.
+
+    Returns
+    -------
+    H : array
+    """
+    return jnp.exp(-2 * (jnp.pi * sigma * nu)**2)
+
+
+def tophat_profile(t, width):
+    """Top-hat of full width ``width``: ``1/width`` for ``|t| < width/2``.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    width : float
+        Full width, in the units of ``t``.
+
+    Returns
+    -------
+    K : array
+    """
+    return jnp.where(jnp.abs(t) < width / 2, 1 / width, 0.0)
+
+
+def tophat_transfer(nu, width):
+    """Fourier transform of `tophat_profile`: ``sinc(ν width)``.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of ``t``.
+    width : float
+        Full width; zero gives ``H = 1``.
+
+    Returns
+    -------
+    H : array
+    """
+    return jnp.sinc(nu * width)
+
+
+def _rotation_coefficients(epsilon):
+    """Weights of the sqrt(1-u^2) and (1-u^2) terms of Gray's profile, per unit u."""
+    c1 = 2 * (1 - epsilon) / (jnp.pi * (1 - epsilon / 3))
+    c2 = epsilon / (2 * (1 - epsilon / 3))
+    return c1, c2
+
+
+def rotation_profile(t, vsini, epsilon):
+    """Gray's rotational broadening profile with linear limb darkening.
+
+    Parameters
+    ----------
+    t : array
+        Velocity offsets from the center (km/s).
+    vsini : float
+        Projected rotational velocity (km/s), the half-width of the profile.
+    epsilon : float
+        Linear limb-darkening coefficient, 0 to 1.
+
+    Returns
+    -------
+    K : array
+        Zero for ``|t| > vsini``.
+    """
+    c1, c2 = _rotation_coefficients(epsilon)
+    u2 = jnp.minimum((t / vsini)**2, 1.0)
+    return (c1 * jnp.sqrt(1 - u2) + c2 * (1 - u2)) / vsini
+
+
+def rotation_transfer(nu, vsini, epsilon):
+    """Fourier transform of `rotation_profile`.
+
+    With ``u = 2π ν vsini``::
+
+        H = c1 π J1(u)/u + c2 4 (sin u - u cos u)/u³
+
+    where ``c1`` and ``c2`` are the profile's weights. Near ``u = 0`` both
+    terms are evaluated from their Taylor series, so ``H`` and its gradients
+    are finite for any ``vsini >= 0``.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies (s/km).
+    vsini : float
+        Projected rotational velocity (km/s); zero gives ``H = 1``.
+    epsilon : float
+        Linear limb-darkening coefficient, 0 to 1.
+
+    Returns
+    -------
+    H : array
+    """
+    c1, c2 = _rotation_coefficients(epsilon)
+    u = 2 * jnp.pi * jnp.abs(nu) * vsini
+
+    # J1(u)/u and (sin u - u cos u)/u^3, from series below u = 0.1 (error ~1e-12)
+    small = u < 0.1
+    us = jnp.where(small, 1.0, u)
+    u2 = u**2
+    j1_over_u = jnp.where(small, 0.5 - u2 / 16 + u2**2 / 384 - u2**3 / 18432,
+                          _j1(us) / us)
+    sph = jnp.where(small, 1 / 3 - u2 / 30 + u2**2 / 840 - u2**3 / 45360,
+                    (jnp.sin(us) - us * jnp.cos(us)) / us**3)
+    return c1 * jnp.pi * j1_over_u + c2 * 4 * sph
+
+
+def macroturbulence_profile(t, zeta):
+    """Gray's radial-tangential macroturbulence profile, integrated over the disk.
+
+    Gray (2005, §17.4): parts of the surface move radially and the rest
+    tangentially, with speeds distributed as ``exp(-(v/ζ)^2)``. At ``μ = cos θ``
+    from disk center they project onto the line of sight as Gaussians of width
+    ``ζ μ`` (radial) and ``ζ sqrt(1 - μ^2)`` (tangential). Without limb
+    darkening both integrate over the disk to the same profile. With
+    ``a = |t|/ζ``::
+
+        K = 2 (exp(-a^2) - sqrt(π) a erfc(a)) / (sqrt(π) ζ)
+
+    It has a cusp at ``t = 0`` and an rms width of ``ζ/2``. Gray's model with
+    area fractions ``A_R + A_T = 1`` and separate ``ζ_R``, ``ζ_T`` is
+    ``A_R K(t; ζ_R) + A_T K(t; ζ_T)``.
+
+    Parameters
+    ----------
+    t : array
+        Velocity offsets from the center (km/s).
+    zeta : float
+        Gray's ζ_RT (km/s), the most probable speed of each component.
+
+    Returns
+    -------
+    K : array
+    """
+    a = jnp.abs(t) / zeta
+    return (2 * (jnp.exp(-a**2) - jnp.sqrt(jnp.pi) * a * jss.erfc(a))
+            / (jnp.sqrt(jnp.pi) * zeta))
+
+
+def macroturbulence_transfer(nu, zeta):
+    """Fourier transform of `macroturbulence_profile`.
+
+    The profile is a disk average of Gaussians of width ``ζ μ`` with weight
+    ``2μ dμ``, so with ``b = π ζ ν``::
+
+        H = ∫_0^1 2μ exp(-b^2 μ^2) dμ = (1 - exp(-b^2)) / b^2
+
+    It decays as ``b^-2``. Below ``b^2 = 0.1`` it is evaluated from its Taylor
+    series, so ``H`` and its gradients are finite for any ``zeta >= 0``.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies (s/km).
+    zeta : float
+        Gray's ζ_RT (km/s); zero gives ``H = 1``.
+
+    Returns
+    -------
+    H : array
+    """
+    x = (jnp.pi * zeta * nu)**2
+
+    # Σ (-x)^k / (k+1)! below x = 0.1 (error < 1e-17); the double `where`
+    # keeps both branches finite, so their gradients are too
+    small = x < 0.1
+    xs = jnp.where(small, x, 0.0)
+    xl = jnp.where(small, 1.0, x)
+    series = sum((-xs)**k / math.factorial(k + 1) for k in range(10))
+    return jnp.where(small, series, -jnp.expm1(-xl) / xl)
+
+
+def _hermite(w):
+    """The Hermite polynomials ``H₃`` and ``H₄`` of van der Marel & Franx (1993, eq. A5).
+
+    ``H_m = H_m^phys / √(2^m m!)``, orthogonal under ``α²(w)``.
+    """
+    return (2 * w**3 - 3 * w) / np.sqrt(3), (4 * w**4 - 12 * w**2 + 3) / np.sqrt(24)
+
+
+def _gauss_hermite_gamma(h4):
+    """The normalization ``γ`` that gives the series unit area: ``1/(1 + (√6/4) h₄)``."""
+    return 1 / (1 + np.sqrt(6) / 4 * h4)
+
+
+def gauss_hermite_profile(t, sigma, h3, h4):
+    """Gauss-Hermite series with h₃ and h₄, of unit area (van der Marel & Franx 1993).
+
+    ``K(t) = γ α(w) [1 + h₃ H₃(w) + h₄ H₄(w)] / σ``, with ``w = t/σ``, ``α``
+    the unit Gaussian, ``H₃ = (2w³ − 3w)/√3``, ``H₄ = (4w⁴ − 12w² + 3)/√24``,
+    and ``γ = 1/(1 + (√6/4) h₄)``. h₃ > 0 puts the tail toward positive t;
+    the mean is `gauss_hermite_mean`. The wings can be negative.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the kernel's center (the V of the series is 0).
+    sigma : float
+        Dispersion of the Gaussian term.
+    h3, h4 : float
+        Coefficients of the antisymmetric and symmetric terms.
+
+    Returns
+    -------
+    K : array
+    """
+    w = t / sigma
+    H3, H4 = _hermite(w)
+    alpha = jnp.exp(-0.5 * w**2) / jnp.sqrt(2 * jnp.pi)
+    return _gauss_hermite_gamma(h4) * alpha * (1 + h3 * H3 + h4 * H4) / sigma
+
+
+def _gauss_hermite_series(nu, sigma, h3, h4):
+    """`gauss_hermite_transfer` divided by `gaussian_transfer`: ``γ [1 + i h₃ H₃(k) + h₄ H₄(k)]``."""
+    H3, H4 = _hermite(2 * jnp.pi * sigma * nu)
+    return _gauss_hermite_gamma(h4) * (1 + 1j * h3 * H3 + h4 * H4)
+
+
+def gauss_hermite_transfer(nu, sigma, h3, h4):
+    """Fourier transform of `gauss_hermite_profile`.
+
+    Each term of the series transforms into itself (van der Marel & Franx
+    1993, eq. A7), so with ``k = 2πσν``::
+
+        H(ν) = γ exp(−k²/2) [1 + (−i)³ h₃ H₃(k) + (−i)⁴ h₄ H₄(k)]
+             = γ exp(−k²/2) [1 + i h₃ H₃(k) + h₄ H₄(k)]
+
+    Complex, as the kernel is asymmetric when h₃ ≠ 0. ``H(0) = 1`` for any
+    h₃ and h₄, and at σ = 0, with finite gradients.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of the width.
+    sigma, h3, h4 : float
+        As for `gauss_hermite_profile`.
+
+    Returns
+    -------
+    H : complex array
+    """
+    return gaussian_transfer(nu, sigma) * _gauss_hermite_series(nu, sigma, h3, h4)
+
+
+def gauss_hermite_mean(sigma, h3, h4):
+    """Mean of `gauss_hermite_profile`: ``√3 σ h₃ γ`` (van der Marel & Franx 1993, eq. 18).
+
+    A plan's line restoration needs it (`fft.FFTPlan`, ``mean=``).
+
+    Parameters
+    ----------
+    sigma, h3, h4 : float
+        As for `gauss_hermite_profile`.
+
+    Returns
+    -------
+    mean : float
+    """
+    return np.sqrt(3) * sigma * h3 * _gauss_hermite_gamma(h4)
+
+
+def projected_circle_profile(t, radius):
+    """Projection of a uniformly illuminated disk: the image of a fiber face.
+
+    ``K = 2 sqrt(1 - (t/radius)^2) / (π radius)``, a half-ellipse. It is the
+    ε = 0 rotation profile with ``vsini = radius``. Robertson (2017)
+    convolves it with a Gaussian to model fiber-fed spectrographs; that is a
+    product of transfer functions here.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    radius : float
+        Radius of the projected fiber image, in the units of ``t``.
+
+    Returns
+    -------
+    K : array
+    """
+    return rotation_profile(t, radius, 0.0)
+
+
+def projected_circle_transfer(nu, radius):
+    """Fourier transform of `projected_circle_profile`: ``2 J1(u)/u``, ``u = 2πν radius``."""
+    return rotation_transfer(nu, radius, 0.0)
+
+
+# Robertson (2017)'s fiber LSF is the projected circle convolved with "the
+# Gaussian that produces the minimum final FWHM". Solving numerically, that is
+# σ = 0.23972 r, giving FWHM = 1.64453 r (a bare half-ellipse has FWHM √3 r).
+# Robertson (2013, §6), which defines the profile, gives the same to his four
+# digits: a blur of FWHM 0.3259 and a final FWHM of 0.9494, per unit-FWHM circle.
+FIBER_SIGMA_OVER_RADIUS = 0.23972
+FIBER_FWHM_OVER_RADIUS = 1.64453
+
+
+def fiber_transfer(nu, fwhm):
+    """Fiber-fed spectrograph LSF of Robertson (2017), with total width ``fwhm``.
+
+    A projected circle (the fiber image, radius ``r``) convolved with the
+    Gaussian of dispersion ``0.23972 r``, which minimizes the result's FWHM
+    (``1.64453 r``). The transform is ``2 J1(u)/u · exp(-2π²σ²ν²)``.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of the width.
+    fwhm : float
+        FWHM of the LSF.
+
+    Returns
+    -------
+    H : array
+    """
+    radius = fwhm / FIBER_FWHM_OVER_RADIUS
+    return (projected_circle_transfer(nu, radius)
+            * gaussian_transfer(nu, FIBER_SIGMA_OVER_RADIUS * radius))
+
+
+def _masked(radius, half_width):
+    """The mask's angle ``θ_a = arcsin(a/r)`` and the area of the half-ellipse it keeps.
+
+    The area of the unit half-ellipse ``(2/π) √(1 − u²)`` within ``|u| ≤ s``
+    is ``(2/π) (s √(1 − s²) + arcsin s)``. Both have infinite derivatives at
+    ``s = 1``, so a mask at least as wide as the image (``a ≥ r``) takes
+    ``θ_a = π/2`` and the whole area directly, behind a double `where`: the
+    gradients are finite on both sides.
+    """
+    s_raw = half_width / radius
+    clipped = s_raw < 1
+    s = jnp.where(clipped, s_raw, 0.5)
+    theta = jnp.where(clipped, jnp.arcsin(s), jnp.pi / 2)
+    area = jnp.where(clipped, 2 / jnp.pi * (s * jnp.sqrt(1 - s**2) + jnp.arcsin(s)), 1.0)
+    return theta, area
+
+
+def masked_fiber_profile(t, radius, half_width):
+    """The image of a fiber face clipped by a slit mask: a truncated half-ellipse, of unit area.
+
+    A slit mask of half-width ``a`` narrower than the fiber image (radius
+    ``r``) cuts off its sides, as in the VIA ViaSpec design
+    (doc/kernels.md). The profile is `projected_circle_profile` for
+    ``|t| ≤ a``, zero beyond, renormalized to unit area. With ``a ≥ r`` it is
+    the projected circle. The spectrograph's optics blur it further: multiply
+    the transfer function by a Gaussian's.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    radius : float
+        Radius ``r`` of the projected fiber image, in the units of ``t``.
+    half_width : float
+        Half-width ``a`` of the mask, in the units of ``t``.
+
+    Returns
+    -------
+    K : array
+        Zero for ``|t| > min(a, r)``.
+    """
+    _, area = _masked(radius, half_width)
+    inside = jnp.abs(t) <= jnp.minimum(half_width, radius)
+    u2 = jnp.minimum((t / radius)**2, 1.0)
+    return jnp.where(inside, 2 * jnp.sqrt(1 - u2) / (jnp.pi * radius), 0.0) / area
+
+
+def masked_fiber_transfer(nu, radius, half_width, n_nodes=128):
+    """Fourier transform of `masked_fiber_profile`, by Gauss-Legendre quadrature.
+
+    With ``t = r sin θ`` the clipped half-ellipse becomes ``cos² θ`` over
+    ``|θ| ≤ θ_a = arcsin(a/r)``, which is smooth, so::
+
+        H(ν) = (2 / (π A)) ∫_{−θ_a}^{θ_a} cos² θ cos(u sin θ) dθ,   u = 2πν r
+
+    where A is the area kept (`masked_fiber_profile`). The integrand
+    oscillates about ``u θ_a / π`` times, so ``n_nodes`` Gauss-Legendre nodes
+    give ``H`` to about 1e-12 for ``u ≲ n_nodes / 2`` (tested). JAX
+    throughout, so the gradients with respect to ``radius`` and
+    ``half_width`` are exact too, and finite on both sides of ``a = r``.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of the widths.
+    radius : float
+        Radius of the projected fiber image.
+    half_width : float
+        Half-width of the mask; at least ``radius`` gives the projected circle.
+    n_nodes : int, optional
+        Gauss-Legendre nodes on ``[−θ_a, θ_a]`` (static).
+
+    Returns
+    -------
+    H : array
+    """
+    theta_a, area = _masked(radius, half_width)
+    g, w = np.polynomial.legendre.leggauss(n_nodes)
+    # the quadrature runs along a new last axis; the widths broadcast with nu
+    theta = jnp.asarray(theta_a)[..., None] * g
+    u = 2 * jnp.pi * jnp.asarray(nu)[..., None] * jnp.asarray(radius)[..., None]
+    integral = theta_a * jnp.sum(w * jnp.cos(theta)**2 * jnp.cos(u * jnp.sin(theta)), axis=-1)
+    return 2 * integral / (jnp.pi * area)
+
+
+def generalized_gaussian_profile(t, fwhm, beta):
+    """Generalized Gaussian ``K ∝ exp(-|t/α|^β)``, of unit area.
+
+    ``β = 2`` is a Gaussian and ``β = 1`` a Laplacian, and ``β → ∞`` tends
+    to a top-hat. ``β > 2`` gives the flat top and low wings of fiber LSFs:
+    Robertson (2017) fits AAOmega with ``β = 2.4174``. Here
+    ``α = fwhm / (2 (ln 2)^(1/β))`` and the area is ``2 α Γ(1 + 1/β)``.
+
+    The transform has no closed form for general β, so use it as a sampled
+    kernel. Everything here is JAX, so gradients with respect to ``fwhm``
+    and ``beta`` flow through the samples.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    fwhm : float
+        Full width at half maximum, in the units of ``t``.
+    beta : float
+        Shape exponent, > 0.
+
+    Returns
+    -------
+    K : array
+    """
+    alpha = fwhm / (2 * jnp.log(2.0)**(1 / beta))
+    norm = 2 * alpha * jnp.exp(jss.gammaln(1 + 1 / beta))
+    return jnp.exp(-jnp.abs(t / alpha)**beta) / norm
+
+
+def moffat_profile(t, fwhm, beta, cutoff):
+    """Moffat profile truncated at ``|t| = cutoff`` and renormalized.
+
+    ``K ∝ (1 + (t/α)^2)^-β`` with ``α = fwhm / (2 sqrt(2^(1/β) - 1))``. The
+    truncated profile has no closed-form transform (the untruncated one needs
+    a modified Bessel function of the second kind, which JAX lacks), so it is
+    used through sampled kernels: sample it with this function and pass the
+    samples to `sampled_transfer` or `grasp.fft.FFTPlan.sampled_transfer`.
+    The normalization uses the closed form ``∫ (1+u²)^-β du = u ₂F₁(½, β; 3/2; -u²)``,
+    evaluated with SciPy, so ``fwhm``, ``beta`` and ``cutoff`` are static.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    fwhm : float
+        FWHM of the untruncated profile, in the units of ``t``.
+    beta : float
+        Power-law index.
+    cutoff : float
+        Truncation half-width, in the units of ``t``.
+
+    Returns
+    -------
+    K : array
+        Zero for ``|t| > cutoff``.
+    """
+    from scipy.special import hyp2f1
+
+    alpha = fwhm / (2 * np.sqrt(2**(1 / beta) - 1))
+    u_max = cutoff / alpha
+    norm = 2 * alpha * u_max * hyp2f1(0.5, beta, 1.5, -u_max**2)
+    return jnp.where(jnp.abs(t) <= cutoff, (1 + (t / alpha)**2)**-beta / norm, 0.0)
+
+
+def _j1(u):
+    """Bessel function of the first kind J1, for ``u >= 0``.
+
+    Below u = 25 it uses Bessel's integral
+    ``J1(u) = (1/2π) ∫ cos(θ - u sin θ) dθ`` over one period, by the
+    trapezoid rule on 64 nodes. The integrand is periodic, so this converges
+    exponentially: it is exact to ~1e-15, and so are its derivatives.
+    (`jax.scipy.special.bessel_jn` is not used: it fails above u ≈ 25 and
+    its second derivative is wrong at small u.) Above u = 25 it uses
+    Hankel's asymptotic expansion, whose truncation error there is ~1e-11.
+    """
+    small = u < 25.0
+    us = jnp.where(small, u, 25.0)
+    ul = jnp.where(small, 25.0, u)
+    j_small = sum(jnp.cos(th - us * jnp.sin(th)) for th in _THETA) / len(_THETA)
+    # Hankel's expansion for order 1 (mu = 4), to the u^-7 term
+    w = 1 / ul
+    p = 1 + 0.1171875 * w**2 - 0.144195556640625 * w**4 + 0.6765925884246826 * w**6
+    q = (0.375 * w - 0.1025390625 * w**3 + 0.27757644653320312 * w**5
+         - 1.9935317337512970 * w**7)
+    chi = ul - 0.75 * jnp.pi
+    j_large = jnp.sqrt(2 / (jnp.pi * ul)) * (p * jnp.cos(chi) - q * jnp.sin(chi))
+    return jnp.where(small, j_small, j_large)
+
+
+def sampled_transfer(nu, t, k, reading="linear"):
+    """Fourier transform of a kernel given as samples, under a reading of them.
+
+    The samples ``k`` at uniformly spaced offsets ``t`` are read as a kernel
+    of unit area, whose transform is exact. With ``D(ν) = Σ_j k_j
+    exp(-2πiν t_j) / Σ_j k_j`` the samples' normalized DFT and ``Δt`` their
+    spacing, ``H = Φ(νΔt) D(ν)`` for the reading's factor Φ
+    (`grasp.readings`):
+
+    - ``"linear"`` (the default): the piecewise-linear interpolant, falling
+      to zero one step beyond each end, ``Φ = sinc²``. It broadens the
+      sampled function by a variance of ``Δt²/6``, but is local and
+      non-negative for non-negative samples.
+    - ``"cubic"``: the interpolating cubic spline through the samples; its
+      broadening is of order ``Δt⁴``.
+    - ``"bandlimited"``: the samples are point values of a kernel with no
+      content above their Nyquist frequency, ``Φ = 1`` below it and 0 above.
+      Exact for point samples of a smooth, well-sampled kernel.
+    - ``"constant"``: the samples are averages over bins of width ``Δt``,
+      and the kernel is flat within each bin (a histogram), ``Φ = sinc``.
+    - ``"bandlimited-average"``: the samples are averages over bins of
+      width ``Δt`` of a band-limited kernel, ``Φ = 1/sinc`` below the
+      Nyquist frequency, 0 above. Exact for a histogram of a smooth,
+      well-sampled kernel.
+
+    The band-limited and cubic readings ring for sharp kernels and are not
+    non-negative between the samples (doc/kernels.md, Sampled kernels). Each
+    reading is linear in ``k`` apart from the normalization, so gradients
+    with respect to the sample values come for free. Asymmetric kernels give
+    a complex ``H``.
+
+    Parameters
+    ----------
+    nu : array of shape ``(M,)``
+        Frequencies, in cycles per unit of ``t``.
+    t : array of shape ``(N,)``
+        Uniformly spaced, increasing offsets of the samples (static).
+    k : array of shape ``(N,)``
+        Kernel values; need not be normalized.
+    reading : str
+        What lies between the samples, one of `grasp.readings.READINGS`.
+
+    Returns
+    -------
+    H : complex array of shape ``(M,)``
+    """
+    dt = t[1] - t[0]
+    phase = jnp.exp(-2j * jnp.pi * nu[:, None] * t[None, :])
+    return readings.transfer(nu * dt, reading) * (phase @ k) / jnp.sum(k)

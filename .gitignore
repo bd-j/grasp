@@ -1,0 +1,19 @@
+# Python build and cache files
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Timing results stay local until we need to compare machines
+tests/timing_results/
+
+# macOS
+.DS_Store
+
+# Local copies of the papers summarized in doc/references.md (publisher PDFs, not redistributable)
+doc/references/

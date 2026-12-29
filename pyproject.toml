@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "grasp-spec"
+version = "0.1.0"
+description = "Differentiable (JAX) smoothing of stellar and galaxy model spectra"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "jax>=0.10",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# timing tests are opt-in: run them with `pytest -m timing`
+addopts = "-m 'not timing'"
+markers = [
+    "timing: timing benchmarks that record results; opt-in with `pytest -m timing`",
+]

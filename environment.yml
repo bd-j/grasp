@@ -1,0 +1,25 @@
+# Development environment for the `grasp` package.
+#   mamba env create -f environment.yml
+#   mamba activate grasp
+#   pip install -e .
+name: grasp
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  # core runtime dependencies
+  - numpy
+  - scipy
+  - jax
+  - jaxlib
+  # notebooks / interactive use
+  - ipython
+  - jupyterlab
+  - nbconvert
+  - matplotlib      # plotting in doc/notebooks only, not a runtime dependency
+  # testing
+  - pytest
+  # test-data preparation only (tests/data/make_test_data.py): read the C3K
+  # HDF5 library and the JWST NIRSpec FITS tables
+  - h5py
+  - astropy

@@ -1,0 +1,313 @@
+# Implementation plan: `grasp`, differentiable spectral smoothing
+
+This plan turns the goals in [`README.md`](README.md) into the package
+`grasp` (distributed as `grasp-spec`). It describes the current design and
+what is left to build. Superseded designs, and options tried and dropped,
+are in [`doc/dev-history.md`](doc/dev-history.md).
+
+grasp restarts the prototype in `~/Projects/smooth` (also imported as
+`grasp`), whose numerical engine was built and measured over ten phases. The
+engine is ported here, largely unchanged in its numerics. What changes is
+the public interface, which now states every assumption about the input and
+the output explicitly, the readings offered (cubic splines and pixel
+averages are added), and the documentation, which is rewritten as a
+pedagogical manual for astronomers. Measurements quoted below as "(smooth)"
+were made there and are re-checked here by the ported tests. Every
+departure from smooth, and why, is recorded in [`doc/port.md`](doc/port.md).
+
+## Status (2026-12-23)
+
+**Phase 1 (port and interface) is done.** The engine is ported, with the new
+readings (cubic; pixels flat or band-limited), the band-limited output
+interpolation, the masked fiber and the description objects; the `Smoother`
+is built on them, with `summary()`. smooth's tests are ported (every
+asserted value agrees with smooth's to four digits), and new tests cover the
+readings, the objects and the manual's examples: 521 tests in about three
+minutes (`~/miniforge3/envs/grasp/bin/python -m pytest`).
+
+**Phase 2 (the manual) is nearly done:** overview, glossary, sampling,
+kernels, LSF and PRF, usage, methods, accuracy, C3K and references are
+written, with seven notebooks and their figures. Left: the ringing figures.
+
+**Next:** Phase 3 (the timing benchmarks, and an a-priori error estimate),
+and the open questions in §6. Nothing is committed yet: the repository's
+history is to start clean, at the user's word.
+
+## 1. The core idea: one pipeline for every kernel
+
+Every smoothing operation is
+
+```text
+f_out(λ) = ∫ K(λ, λ') f(λ') dλ'
+```
+
+For each kernel family there is a coordinate `x(λ)` in which `K` depends only
+on `x − x'`. On a grid uniform in `x`, smoothing is a convolution, a single
+multiply in Fourier space, `F_out(ν) = H(ν) · F(ν)`.
+
+| Kernel family | Working coordinate `x` | Examples |
+| --- | --- | --- |
+| Constant in velocity | `c ln λ` (km/s) | σ_v, rotation, macroturbulence, constant-R LSF |
+| Constant in wavelength | `λ` (Å) | constant-Å LSFs, linear pixels |
+| Varying with λ | none: applied directly, by banded sums | DESI, NIRSpec, any LSF with σ(λ) |
+
+Kernels that share a coordinate combine by multiplying their transfer
+functions before any transform, `H = Π H_i`, so one FFT applies all of them.
+An instrument whose width varies with λ needs a second pass.
+
+## 2. Design decisions
+
+The labels D1–D12 are cited from the code, so keep them stable.
+
+### D1. Description objects for the input and the output
+
+The input and the output are each described by one of two classes, which
+say what each value is and what lies between the values:
+
+- `Samples(wave, reading=...)`: point values at wavelengths `wave`. As an
+  input, `reading` says what lies between them: `"bandlimited"` (the
+  default; the sinc interpolant, which needs a uniform lattice in the
+  working coordinate), `"cubic"` (the interpolating cubic spline) or
+  `"linear"` (straight lines).
+
+- `Pixels(edges, reading=...)`: averages over the pixels between `edges`.
+  As an input, `reading` is `"constant"` (the default; the spectrum is flat
+  within each pixel, a histogram) or `"bandlimited"` (a band-limited
+  spectrum whose pixel averages are the values; lattice only).
+
+An input may also carry its own resolution (`sigma_v`, km/s, or
+`sigma_lambda`, Å) and `snap` (samples near a lattice). An input stitched
+from segments of different resolution is `Stitched([Samples, ...])`. As an
+output, `Samples(wave)` asks for point values of the smoothed spectrum and
+`Pixels(edges)` for its averages over the pixels, as a detector measures
+them; outputs take no reading or resolution.
+
+The user chose this interface (2026-12-23) over smooth's flat keywords, so
+that every assumption is visible where the `Smoother` is built.
+
+### D2. The instrument: an LSF or a PRF, never a bare width
+
+- `LSF(sigma_v=...)`: a line-spread function of constant velocity width,
+  before the pixels; it joins the velocity kernels' product (one FFT).
+
+- `LSF(sigma_lambda=...)`: an LSF whose dispersion in Å may vary with λ;
+  applied after the FFT by banded sums, averaged over the output pixels or
+  taken at the output samples.
+
+- `PRF(sigma_lambda=...)`: a pixel response function, which already
+  includes the pixel (the analog of imaging's effective PSF); taken at each
+  output pixel's midpoint in λ with no further average. Pixels output only.
+
+Either may be a Gaussian or any kernel K convolved with one, `K ⊗ G`, with
+K given by its transfer function and reach. LSFs and PRFs in λ take the
+convention `centered="output"` (default; keeps constants) or `"input"`
+(conserves flux; how a spectrograph spreads light). A Gaussian in ln λ and
+one in λ at the same R are different kernels (1.3e-4 apart at R = 500 on
+native C3K; smooth), so the coordinate is the user's choice, never inferred.
+
+### D3. Static plan, traced parameters
+
+JAX needs static shapes. A plan is built from concrete numbers and fixes
+every array shape. Its call is pure JAX: jit, grad and vmap friendly.
+
+| Traced (differentiable) | Static (fixed in the plan) |
+| --- | --- |
+| flux | wavelengths, pixel edges |
+| σ_v, h₃, h₄, v sin i, ε, ζ | the instrument (LSF, PRF) |
+| redshift z | the input's resolution |
+| sampled-kernel values | the readings, the knobs |
+
+The `Smoother` takes bounds on the traced parameters (`bounds=`), which set
+the plan's reach and redshift range, and returns NaN outside them.
+
+### D4. Readings as transfer functions
+
+Every linear reading of uniform samples is the samples convolved with some
+function φ, so in Fourier space it is the samples' transform times φ's
+transform Φ(ν). With `x = ν h` (cycles per sample):
+
+| reading | Φ(x) |
+| --- | --- |
+| `"linear"` | sinc²(x) |
+| `"cubic"` | sinc⁴(x) / (2/3 + cos(2πx)/3) |
+| `"bandlimited"` | 1 for \|x\| < 1/2, else 0 |
+| pixels, `"constant"` | sinc(x) |
+| pixels, `"bandlimited"` | 1/sinc(x) for \|x\| < 1/2, else 0 |
+
+- **On a lattice** (samples, or pixel centers, uniform in the working
+  coordinate, exactly or within `LATTICE_TOL` when snapped):
+  band-limited readings use the lattice as the working grid. The others put
+  the samples on a grid `OVERSAMPLE_IN = 4` times finer, zeros between,
+  and multiply by Φ, exact up to that grid's Nyquist frequency.
+
+- **Off a lattice**: band-limited readings are refused. The others are
+  piecewise polynomials (degree 0, 1 or 3) whose Fourier coefficients are
+  taken exactly by spreading, a type-1 NUFFT in grasp's own code
+  (`grasp.spreading`; smooth Phase 6 for degree 1). The cubic reading off a
+  lattice is the natural cubic spline, solved in each call.
+
+- **Margins.** The band-limited readings taper the window's ends over
+  `TAPER = 16` samples; the cubic reading reads `CUBIC_MARGIN = 24` samples
+  beyond the reach, where its cardinal spline has decayed below 1e-13.
+
+- **Sampled kernels** take the same readings (`kernels.sampled_transfer`).
+
+### D5. Order of operations and redshift
+
+1. Read the rest-frame input onto a grid uniform in the working coordinate
+   (D4).
+2. Redshift: in ln λ a shift by `c ln(1+z)`, an integer slice plus a phase
+   ramp (exact for the band-limited working grid, smooth in z); off a
+   lattice, the whole shift is a phase ramp on a box fixed in the rest
+   frame.
+3. Remove the straight line through the window's ends; restore it after,
+   shifted by the kernels' mean (`mean=`).
+4. Multiply by the kernels' transfer functions: σ_v (or the Gauss-Hermite
+   series), rotation, macroturbulence, a velocity LSF, a fused pixel.
+5. An LSF or PRF in λ: banded sums on the working grid (D7).
+6. Output: point values, interpolated from an upsampled grid (D6); or pixel
+   averages, fused as `sinc(νΔ)` when the pixels have one width in the
+   working coordinate, else integrated exactly over each pixel (segment
+   sums).
+
+### D6. Output interpolation: an accuracy knob
+
+The smoothed spectrum is held as a band-limited function on the working
+grid. Values at the outputs come from an upsampled grid of step `h/X`
+(`upsample=X`, a power of two, 4 by default), by `interpolation=`:
+
+- `"cubic"` (default): the cubic B-spline, prefiltered in Fourier space;
+  error at most `(5/128)(δ/σ)⁴` of a feature's depth for a step δ.
+- `"linear"`: about `δ²/(8σ²)`.
+- `"bandlimited"`: the exact value, by a type-2 NUFFT (Kaiser-Bessel
+  interpolation from a grid twice as fine as the working grid, ~1e-11);
+  `upsample` does not apply.
+
+Every interpolant is a Fourier-space prefilter followed by static taps. The
+straight line removed in step 3 is added at each output exactly.
+
+### D7. LSFs that vary with λ: banded sums
+
+An LSF or PRF in λ is applied by static weights on the FFT pass's working
+grid, which is band-limited: a trapezoid sum, exact once its Gaussian factor
+spans `MIN_SIGMA = 1.5` grid steps (the handoff grid is upsampled exactly
+where it does not), and a Gauss-Legendre average over each pixel. Dense
+outputs (more than `knots_per_sigma = 8` per σ) are interpolated from sums
+at knots by a cubic spline. The input's resolution is subtracted from the
+Gaussian factor in quadrature, in Å, in the observed frame. The static warp
+`x = ∫ dλ/σ` stays deferred (dev-history).
+
+### D8. Edges, wraparound and ringing
+
+Plans refuse inputs that do not cover the outputs plus the reach (and the
+reading's margin) at every z; there is no edge mask. The detrended window
+is zero-padded, so nothing wraps. Bare top-hat, rotation and
+macroturbulence kernels ring on unresolved features; any Gaussian factor of
+σ ≥ 0.5 input pixels removes it.
+
+### D9. Precision
+
+float64 only. The library never sets `jax_enable_x64`; plans raise if it is
+off; `tests/conftest.py` sets it. Grids are built in NumPy float64.
+
+### D10. The reference is the ground truth
+
+`grasp.reference` is a slow NumPy implementation: exact integrals of the
+piecewise-linear and piecewise-constant readings against closed-form kernel
+antiderivatives, and band-limited and cubic readings evaluated on a fine
+grid. It made the test truths in `tests/data`.
+
+### D11. Resolution conventions
+
+`R = λ/FWHM`; widths are dispersions σ unless named `fwhm`; exact constants
+(`CKMS = 299792.458`, `SIGMA_TO_FWHM = 2√(2 ln 2)`).
+
+### D12. Dependencies
+
+Runtime: numpy, scipy, jax. Development (`environment.yml`, env `grasp`):
+pytest, ipython, jupyterlab, nbconvert, matplotlib (notebooks only), h5py
+and astropy (`tests/data/make_test_data.py` only).
+
+## 3. Layout
+
+```text
+src/grasp/
+  resolution.py   constants, sigma_from_R, subtract_quadrature
+  kernels.py      profiles and transfer functions; sampled kernels
+  readings.py     the readings' transfer functions and margins (D4)
+  grids.py        coordinates, lattices, FFT lengths, output checks
+  spreading.py    Kaiser-Bessel spreading and interpolation (NUFFT types 1 and 2)
+  sampling.py     Samples, Pixels, Stitched (D1)
+  instrument.py   LSF, PRF (D2)
+  fft.py          FFTPlan: readings, redshift, kernels, output interpolation
+  pixels.py       PixelPlan: fused pixels, segment sums, point samples
+  direct.py       BandedPlan: LSFs and PRFs in λ (D7)
+  stitched.py     StitchedPlan: one spectrum per segment
+  smoother.py     Smoother: named kernels and bounds, plan by rule, jitted call
+  reference.py    NumPy reference (D10)
+tests/            one test file per module, end-to-end cases, timing
+doc/              the manual, figures and notebooks; see doc/README.md
+```
+
+## 4. Phases
+
+### Phase 1: port and interface (done, 2026-12-23)
+
+Ported smooth's engine; added the cubic and pixel readings (D4), with the
+static sawtooth that keeps the pixel reading exact under the restored line,
+the band-limited output interpolation (D6) and the masked-fiber kernel;
+built the description objects and the `Smoother` on them; ported the tests
+(three subagents, one module group each, each measuring every asserted value
+under both packages) and added tests of the new readings, the objects and
+the manual's examples. Differences from smooth: `doc/port.md`.
+
+### Phase 2: the manual (nearly done)
+
+The documentation rewritten as a pedagogical manual for astronomers, with
+figures made by notebooks kept as `# %%` scripts (`doc/notebooks/`,
+`make_notebook.py`): an overview of the physical chain, a glossary, sampling
+and the readings, kernels, the LSF and the PRF, usage for common input and
+output cases (run by `tests/test_docs.py`), methods, accuracy and the knobs.
+The few numbers the manual first quoted from the prototype were re-measured
+on grasp (`notebooks/sampling.ipynb`), and the knobs timed
+(`notebooks/accuracy.ipynb`). Left: the ringing figures.
+
+### Phase 3: speed and accuracy reports
+
+Port the timing benchmarks; an a-priori error estimate from the plan
+(`Smoother.summary`); the speedups left from smooth (Later, there).
+
+## 5. Decisions
+
+- **Package:** import name `grasp`, distribution `grasp-spec`.
+- **Interface** (the user, 2026-12-23): description objects (D1).
+- **sedpy drop-in** (`smoothspec`): not ported for now (the user,
+  2026-12-23); add as `grasp.compat` if prospector needs it.
+- **Environment** (the user, 2026-12-23): a new mamba env `grasp`, cloned
+  from `smooth`, with `grasp-spec` installed in editable mode from this repo.
+- **Git:** this repository starts a fresh history (the user, 2026-12-23).
+- **Readings:** all of D4 are offered, under the README's rule that
+  alternatives are kept as user-selectable options with recommended
+  defaults. smooth had declined the cubic reading as no better than the
+  band-limited one where that applies; it is offered here because it also
+  works off a lattice, between the linear and band-limited readings.
+- **Test data:** smooth's `tests/data`, copied unchanged (every file under
+  1 MB).
+
+## 6. Open questions
+
+1. **Output projections.** Point samples are values, not projections: a
+   smoothed spectrum undersampled by its output grid aliases. An output
+   that is the best approximation under a given reading (e.g. low-passed at
+   the output's Nyquist before sampling) is possible; is it wanted?
+2. **DESI resolution matrices** as a PRF given per pixel (deferred in
+   smooth; needs test data).
+3. **The default output interpolation.** For band-limited readings, the
+   exact evaluation (`interpolation="bandlimited"`) is both exact and faster
+   than the default cubic from `h/4`: 1.7–2.1 against 3.0–3.3 ms per call
+   for point samples and fused pixels, 4.3 against 4.7 ms for segment sums,
+   on 100,000 samples (`doc/accuracy.md`). For the other readings it costs
+   1.6–2 times the cubic's. Recommended: make the default depend on the
+   reading, exact for the band-limited ones and the cubic from `h/4`
+   otherwise. The cubic from `h/4` was the user's choice in smooth, so this
+   waits for the user.

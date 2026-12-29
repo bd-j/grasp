@@ -1,0 +1,749 @@
+# Kernels
+
+A kernel is the function a spectrum is convolved with to smooth it
+([glossary](glossary.md)). grasp smooths by multiplying the Fourier transform
+of a spectrum by each kernel's transfer function `H(ν)`, the kernel's own
+Fourier transform, so a kernel enters grasp through its transfer function.
+This page describes the kernels in [`grasp.kernels`](../src/grasp/kernels.py):
+for each, its profile `K(t)`, its transfer function, what its parameters
+mean, how it behaves under autodiff, and how the user gives it to grasp. The
+physical kernels come first, then the instrumental ones, then kernels given
+as samples. The figures, and the numbers not checked by a test, are made by
+[`notebooks/kernels.ipynb`](notebooks/kernels.ipynb).
+
+## Conventions
+
+- Every kernel has **unit area**, so it moves flux but keeps it, and
+
+  ```text
+  H(ν) = ∫ K(t) exp(−2πiνt) dt,      H(0) = 1,
+  ```
+
+  where `t` is the offset from the kernel's center and ν the frequency, in
+  cycles per unit of `t`.
+
+- Offsets, widths and frequencies share units, set by the kernel's
+  working coordinate ([glossary](glossary.md#grasps-own-terms)):
+
+  | Kernel family | t | widths | ν |
+  | --- | --- | --- | --- |
+  | velocity | km/s, `t = c Δln λ` | km/s | s/km |
+  | wavelength | Å | Å | 1/Å |
+
+- Widths are dispersions σ unless named otherwise. For a Gaussian,
+  `FWHM = 2√(2 ln 2) σ ≈ 2.3548 σ`.
+
+- Every function is written in JAX, and is differentiable in its width
+  and shape parameters (all but the Moffat's, whose normalization is
+  computed with SciPy and so is static). The Gaussian, Gauss-Hermite, top-hat, rotation and
+  macroturbulence transfer functions are also finite at zero width, where
+  `H = 1` and the gradient is zero.
+
+- Kernels that share a coordinate combine by multiplying their transfer
+  functions, so one FFT applies them all.
+
+## How the user gives grasp a kernel
+
+There are three ways, depending on what the kernel stands for. The examples
+on this page take the imports of [`usage.md`](usage.md).
+
+**Physical kernels, by name.** The `Smoother` names the kernels of a star's
+or a galaxy's own broadening, all constant in velocity, by the bounds of
+their parameters: a Gaussian of dispersion `sigma_v` (σ_v), the
+Gauss-Hermite series about it (`h3`, `h4`), rotation (`vsini`, with limb
+darkening `epsilon`), and macroturbulence (`zeta`). Their parameters are
+traced: they may change from call to call, and carry gradients
+([`overview.md`](overview.md)).
+
+```python
+smoother = Smoother(Samples(wave), Pixels(edges), bounds=dict(vsini=50.0, zeta=10.0))
+flux_out = smoother(flux, vsini=5.0, epsilon=0.6, zeta=4.0)
+```
+
+**Instrumental kernels, as an LSF or a PRF.** An instrument's line-spread
+function or pixel response function is a Gaussian G, or any kernel K
+convolved with one, `K ⊗ G`: G by its dispersion (`sigma_v=` in km/s, or
+`sigma_lambda=` in Å), K by its transfer function and its reach, the
+half-width beyond which it is negligible (`transfer=`, `reach=`); with
+`sigma_v`, K must be symmetric. The instrument is static: it is fixed when the `Smoother` is built
+([`lsf_and_prf.md`](lsf_and_prf.md)). Splitting off G has two uses. The
+input's own resolution is subtracted from G in quadrature, which is exact
+for Gaussians and for nothing else; and in λ, the banded sums that apply the
+instrument are exact only for a kernel smoothed by a Gaussian of at least
+1.5 grid steps ([`lsf_and_prf.md`](lsf_and_prf.md), Banded sums). The
+fiber LSF below is an example.
+
+**Any product of transfer functions, through the plans.** The plans
+underneath the `Smoother` (`grasp.fft.FFTPlan`, `grasp.pixels.PixelPlan`,
+`grasp.direct.BandedPlan`) take the product of transfer functions on their
+own frequencies, `plan.nu`. This is the way for kernels the `Smoother` does
+not name, such as a measured LSF of constant width in Å given as samples
+([`usage.md`](usage.md), Kernels beyond the named ones). The plans do not
+subtract an input's resolution from such kernels; the `Smoother` does that
+for its own.
+
+## At a glance
+
+![Each kernel's profile at a common FWHM against the Gaussian of that FWHM,
+in three groups](figures/kernels.png)
+
+*Every kernel in `grasp.kernels` at the same FWHM (dark), against the
+Gaussian of that FWHM (dashed). Offsets are in units of the FWHM, and
+profiles have unit area. Top row: the physical kernels the `Smoother`
+names, with the Gauss-Hermite series at h₃ = 0.1, h₄ = −0.05 and rotation at
+ε = 0.6. Middle row: instrumental kernels with closed-form transfer
+functions; the masked fiber is clipped at a = 2r/3 and convolved with a
+Gaussian of σ_G = r/3, for a fiber image of radius r. Bottom row: two
+measured LSF shapes with no closed-form transfer function, used as samples:
+Robertson's (2017) fit to AAOmega's LSF, and NGSL's Moffat, truncated at
+11.6 FWHM.*
+
+![The upper envelopes of the transfer functions of the physical and the
+instrumental kernels, against frequency](figures/kernels_transfer.png)
+
+*How fast the transfer functions fall, for the kernels of the top two rows
+above at the same FWHM. Several oscillate, so each curve is the upper
+envelope, the largest `|H|` at or above each frequency; for the complex
+Gauss-Hermite series it is that of `|H|`. The Gaussian of the same FWHM is
+dashed in both panels. Left: the physical kernels. Right: the instrumental
+kernels. The labels at right give the asymptotic power laws.*
+
+The envelope bounds what a working grid drops above its Nyquist frequency.
+A kernel whose transform is cut there while still large "rings": the
+smoothed spectrum oscillates around sharp features, as a truncated Fourier
+series does (Gibbs ringing; [`methods.md`](methods.md)). There are three
+kinds of shape:
+
+- **Sharp edges:** the top-hat, rotation and the projected circle. Their
+  transforms fall slowly, as `ν⁻¹` (a step at the edge) or `ν^(−3/2)` (an
+  infinite slope), so a bare kernel rings. A Gaussian factor in the
+  product damps the transform above the Nyquist frequency, and the ringing
+  with it; the fiber LSF and the masked fiber ⊗ G are such products.
+  Robertson's fiber LSF and the generalized Gaussian with β > 2 have flatter
+  tops than a Gaussian, but smooth edges.
+
+- **A cusp:** macroturbulence. At the same FWHM it has a lower peak and
+  broader wings than the Gaussian, and its transform falls as `ν⁻²`.
+
+- **Heavy wings:** the Moffat, whose wings fall as a power law out to its
+  truncation.
+
+## Physical kernels
+
+### Gaussian
+
+```text
+K(t) = exp(−t²/2σ²) / (σ √(2π))
+H(ν) = exp(−2π²σ²ν²)
+```
+
+- σ is the dispersion, not the FWHM. In the `Smoother` it is `sigma_v`, in
+  km/s, the line-of-sight velocity dispersion of a galaxy's stars or any
+  other Gaussian broadening constant in velocity. Its reach is 8σ, beyond
+  which the tails hold 1.2e-15 of the area.
+
+- **Gaussians compose in quadrature,** `σ² = σ₁² + σ₂²`. The `Smoother`
+  merges `sigma_v`, an `LSF(sigma_v=...)` and the input's own resolution
+  into one Gaussian, of dispersion `√(σ_v² + σ_LSF² − σ_in²)`. The
+  subtraction is `grasp.resolution.subtract_quadrature`, which returns 0,
+  with a zero gradient, when the target is not broader than the input; the
+  plain square root would have an infinite derivative there. The `Smoother`
+  itself returns NaN when the velocity Gaussian is narrower than the input's
+  resolution ([`usage.md`](usage.md)).
+
+### Gauss-Hermite series
+
+The line-of-sight velocity distribution (LOSVD) of a galaxy departs from a
+Gaussian, and the Gauss-Hermite series of van der Marel & Franx (1993)
+measures how: h₃ is the lowest-order antisymmetric departure (skewness) and
+h₄ the lowest-order symmetric one (kurtosis). With `w = t/σ` and `α` the
+unit Gaussian `exp(−w²/2)/√(2π)`,
+
+```text
+K(t) = γ α(w) [1 + h₃ H₃(w) + h₄ H₄(w)] / σ,
+H₃(w) = (2w³ − 3w)/√3,   H₄(w) = (4w⁴ − 12w² + 3)/√24,   γ = 1/(1 + (√6/4) h₄),
+```
+
+where σ is the dispersion of the series' Gaussian term, and the `H_m` are
+the Hermite polynomials as van der Marel & Franx normalize them
+(`H_m^phys/√(2^m m!)`, orthogonal under α²). Each term is its own Fourier
+transform (their eq. A7), so with `k = 2πσν`,
+
+```text
+H(ν) = γ exp(−k²/2) [1 + i h₃ H₃(k) + h₄ H₄(k)].
+```
+
+- **In the `Smoother`,** `h3` and `h4` are bounded with `sigma_v`, and shape
+  its Gaussian into this series: the σ of the series is σ_v. Their bounds
+  may be at most 0.5 (`smoother.H_BOUND_MAX`), far beyond observed profiles
+  (|h| ≲ 0.15) and well short of h₄ = −4/√6, where the series' area
+  vanishes. The series' Gaussian factor is merged with the instrument's and
+  the input's resolution as above; removing the input's resolution leaves
+  the series' shape, which is set by σ_v, unchanged.
+
+- **Analytic, never sampled.** `gauss_hermite_transfer` is exact however
+  narrow σ is, even below a grid step, where a kernel sampled at the grid's
+  nodes loses its shape and its mean (Cappellari 2017). At σ = 0.3 grid
+  steps, with h₃ = 0.2 and h₄ = 0.15, a line smoothed by the transfer
+  function matches its closed form to 3.3e-13; by the kernel sampled at the
+  nodes, it misses by 1.1e-3 (`tests/test_fft.py`, `test_gauss_hermite_narrow`).
+  Gradients in σ, h₃ and h₄ come from autodiff, and are finite also at
+  σ = 0, where `H = 1`.
+
+- **Unit area.** γ makes `H(0) = 1` for any h₃ and h₄. The h's keep their
+  meaning: the series' Gauss-Hermite moments, `(2√π/γ) ∫ K α(w) H_m(w) dt`,
+  return 1, 0, 0, h₃ and h₄ for m = 0 to 4 (van der Marel et al. 1994, II,
+  eq. 21; `tests/test_kernels.py`, `test_gauss_hermite_moments`).
+
+- **h₃ moves the kernel.** Its mean is `μ = √3 σ h₃ γ`
+  (`gauss_hermite_mean`; van der Marel & Franx 1993, eq. 18), and h₃ > 0
+  puts the tail toward positive t, to the red. A plan removes the straight
+  line through its window's ends before the FFT and restores it after, and
+  must restore it shifted by the kernels' mean, so it must be told μ
+  (`mean=`); the `Smoother` passes it itself. Without it, a continuum of
+  slope b is off by `b μ`: 4.5e-3 for σ = 50 km/s, h₃ = 0.1, h₄ = −0.05 and
+  a continuum rising by 0.5 per 1000 km/s (`tests/test_fft.py`,
+  `test_gauss_hermite_line`).
+
+- **No h₁ or h₂.** To first order they change V and σ (Rix et al. 1997,
+  eq. 12), so a fit with σ free would be degenerate along h₂. The series
+  starts at h₃, as van der Marel & Franx's and pPXF's do
+  ([`references.md`](references.md)).
+
+- **Negative wings.** The series can dip below zero away from its center:
+  to −2.1% of its peak at h₃ = 0.1 (h₄ = 0), and −4.7% at h₃ = 0.08 with
+  h₄ = −0.05 (the notebook). Van der Marel & Franx call this "no great
+  disadvantage" for fitting; grasp allows it.
+
+- **Against pPXF.** The series, the `H_m` and the sign of h₃ are pPXF's
+  (Cappellari 2017, eqs. 13–15), so V, σ, h₃ and h₄ mean the same. pPXF
+  does not normalize the series, so its template weights carry the factor
+  `1 + (√6/4) h₄` that γ divides out here. Cappellari's transform has `i^m`
+  where grasp's has `(−i)^m`, because his Fourier convention has the
+  opposite sign.
+
+### Rotation
+
+Gray's (2005) profile for a rigidly rotating star with linear limb darkening
+ε, with `u = t / v sin i`, is
+
+```text
+K(t) = [c₁ √(1 − u²) + c₂ (1 − u²)] / v sin i     for |u| ≤ 1, and 0 beyond,
+c₁ = 2(1 − ε) / (π (1 − ε/3)),   c₂ = ε / (2 (1 − ε/3)),
+```
+
+where `v sin i` is the projected equatorial velocity, which is also the
+profile's half-width. With `x = 2πν v sin i`,
+
+```text
+H(ν) = c₁ π J₁(x)/x + c₂ 4 (sin x − x cos x)/x³,
+```
+
+where J₁ is the Bessel function of the first kind of order 1.
+
+- **In the `Smoother`,** `vsini` is bounded, and `epsilon` is given with it
+  at each call, checked to lie in [0, 1]. The reach is `v sin i`.
+
+- **At zero.** Both terms tend to finite limits at `x → 0`
+  (`J₁(x)/x → 1/2`, `(sin x − x cos x)/x³ → 1/3`), giving
+  `H(0) = c₁π/2 + 4c₂/3 = 1`. Below `x = 0.1` they are evaluated from their
+  Taylor series (error ~1e-12), so `H` and its gradients are finite at
+  `v sin i = 0` and at `ν = 0`.
+
+- **J₁** is not in `jax.scipy.special`: its `bessel_jn` fails above
+  x ≈ 25, and its second derivative is wrong at small x. grasp evaluates
+  Bessel's integral `J₁(x) = (1/2π) ∫ cos(θ − x sin θ) dθ` by the trapezoid
+  rule on 64 nodes below x = 25. The integrand is periodic, so this
+  converges exponentially, and its derivatives with it: within 7.8e-16 of
+  `scipy.special.j1` (the notebook). Above x = 25 it uses Hankel's
+  asymptotic expansion to the x⁻⁷ term, within 6.2e-12 of SciPy's up to
+  x = 3000 (the notebook; `tests/test_kernels.py`, `test_j1`, bounds it at
+  2e-11).
+
+- **Ringing.** The profile's edges have an infinite slope, so `H` falls only
+  as `x^(−3/2)`. A bare rotation kernel rings like the top-hat, though less:
+  ≲ 5e-4/w on unresolved features, for `v sin i` = w input pixels
+  (`tests/test_fft.py`, `test_unresolved_features`).
+
+### Macroturbulence (radial-tangential)
+
+Gray's (2005, §17.4) radial-tangential model of large-scale motions in a
+star's photosphere. A fraction `A_R` of the surface moves radially and the
+rest, `A_T = 1 − A_R`, tangentially, each with speeds distributed as
+`exp(−(v/ζ)²)`. At angle θ from disk center, with `μ = cos θ`, the radial
+motions project onto the line of sight as a Gaussian `exp(−(t/ζμ)²)`, and
+the tangential ones as `exp(−(t/ζ√(1 − μ²))²)`. Integrated over the disk
+without limb darkening, with weight `2μ dμ`, both components give the same
+profile. With `a = |t|/ζ` and `b = πζν`,
+
+```text
+K(t) = 2 [exp(−a²) − √π a erfc(a)] / (√π ζ)
+H(ν) = ∫₀¹ 2μ exp(−b²μ²) dμ = (1 − exp(−b²)) / b².
+```
+
+- Gray's 2nd edition (1992) gives this transform too
+  ([`references.md`](references.md)).
+
+- **ζ** (`zeta` in the `Smoother`) is Gray's ζ_RT, the most probable speed of
+  each component, not a dispersion. The profile's rms width is `ζ/2` and its
+  FWHM `0.69945 ζ`. It has a cusp at `t = 0`, so it is narrower at half
+  maximum than a Gaussian of the same rms: FWHM/rms is 1.40, against 2.35.
+  The `Smoother`'s reach for it is 8 dispersions of its widest component,
+  `8ζ/√2`.
+
+- **One width.** Gray's model with separate speeds `ζ_R` and `ζ_T` is
+  `A_R H(ν; ζ_R) + A_T H(ν; ζ_T)`: a *sum* of transfer functions, not a
+  product. When `ζ_R = ζ_T`, the area fractions drop out. The `Smoother`
+  takes one ζ; the sum can be given to the plans.
+
+- **No limb darkening,** as in Gray's formula. With limb darkening, the
+  radial and tangential profiles differ.
+
+- **At zero.** `H` falls as `ν⁻²`, because of the cusp. Below `b² = 0.1` it
+  is evaluated from its Taylor series (error < 1e-17), behind a double
+  `where`, so `H` and its gradients are finite at `ζ = 0` and at `ν = 0`.
+
+- **Ringing.** A bare kernel errs by about 4e-4/ζ², and at most 6.0e-4/ζ², on
+  unresolved features, for ζ in input pixels (`tests/test_fft.py`,
+  `test_unresolved_features`). About half of that is Gibbs ringing. The
+  rest is the output interpolation of the sharp peak that the cusp leaves in
+  the result.
+
+## Instrumental kernels
+
+### Top-hat
+
+```text
+K(t) = 1/w  for |t| < w/2, and 0 beyond
+H(ν) = sinc(νw) = sin(πνw)/(πνw)
+```
+
+- `w` is the full width. A top-hat is a detector pixel: when the output
+  pixels have one width in the working coordinate, a plan applies the pixel
+  average as `sinc(νΔ)` in the kernels' product (it "fuses" the pixels).
+  It is also the K of the PRF of an ideal pixel under a Gaussian LSF
+  ([`usage.md`](usage.md)).
+
+- `sinc` falls only as `1/ν`. Cut at the working grid's Nyquist frequency,
+  a bare top-hat rings: about 1.5e-3/w on unresolved features, for a width
+  of w input pixels (`tests/test_fft.py`, `test_unresolved_features`). A
+  Gaussian factor in the product damps it ([`methods.md`](methods.md)).
+
+### Projected circle (fiber image)
+
+The image of a uniformly illuminated fiber face, projected onto the
+dispersion direction, is a half-ellipse:
+
+```text
+K(t) = 2 √(1 − (t/r)²) / (π r)     for |t| ≤ r,
+H(ν) = 2 J₁(u)/u,   u = 2πν r,
+```
+
+where `r` is the radius of the fiber image.
+
+- This is the ε = 0 rotation profile with `v sin i = r`, and it shares that
+  implementation (`projected_circle_profile`, `projected_circle_transfer`).
+
+- Bolton & Schlegel (2010) describe fiber PSFs the same way: a sharp
+  top-hat fiber image convolved with optical aberrations. The image's
+  edges have an infinite slope, so its transform falls as `ν^(−3/2)`, and it
+  is not band-limited.
+
+### Fiber LSF (Robertson 2017)
+
+Robertson (2017) models a fiber-fed spectrograph's LSF as the projected
+circle convolved with "the Gaussian that produces the minimum final FWHM".
+The half-ellipse alone has `FWHM = √3 r`. A small Gaussian blur first
+*narrows* it, because the flat top rounds off, before widening it. Solving
+numerically,
+
+```text
+σ = 0.23972 r   gives the minimum   FWHM = 1.64453 r,
+H(ν) = 2 J₁(u)/u · exp(−2π²σ²ν²),   u = 2πν r.
+```
+
+- `fiber_transfer(nu, fwhm)` is this LSF for a given total FWHM. The
+  constants are `FIBER_SIGMA_OVER_RADIUS` and `FIBER_FWHM_OVER_RADIUS`.
+
+- **As an instrument,** split the LSF into its two factors, so that the
+  Gaussian is G and the projected circle K. For a fiber LSF of FWHM 30 km/s,
+  constant in velocity:
+
+  ```python
+  fwhm = 30.0                                            # km/s
+  r = fwhm / kernels.FIBER_FWHM_OVER_RADIUS              # the fiber image's radius
+  fiber = LSF(sigma_v=kernels.FIBER_SIGMA_OVER_RADIUS * r,
+              transfer=lambda nu: kernels.projected_circle_transfer(nu, r), reach=r)
+  ```
+
+  This is the LSF of `fiber_transfer(nu, fwhm)`, and it lets the `Smoother`
+  subtract the input's resolution from G.
+
+- **Checks.** The tests check that the FWHM comes out as requested, and that
+  a blur 5% wider or narrower gives a broader profile
+  (`tests/test_kernels.py`, `test_fiber_lsf`). The minimum is flat: a blur
+  1% wider raises the FWHM by only 7.0e-6 of the circle's (the notebook).
+  Robertson (2013, §6), which defines the profile, gives the same minimum
+  for a projected circle of unit FWHM: a Gaussian of FWHM 0.3259, and a
+  final FWHM of 0.9494. grasp's constants give 0.32591 and 0.94947 there,
+  so they agree to his four digits (he truncates the last). His blur of FWHM
+  0.595, which restores a final FWHM of 1.00, gives 0.99998
+  (`test_fiber_lsf_robertson_2013`).
+
+- Real fiber LSFs differ from this. Robertson's measured AAOmega profile
+  (including the pixel) is `I ∝ exp(−0.1854 |p|^2.4174)`, with p in pixels
+  (FWHM 3.45 pixels): a generalized Gaussian, below.
+
+### Masked fiber
+
+A slit mask narrower than the fiber image clips the image's sides, as in the
+design of ViaSpec, the spectrograph of the Via survey. The projected profile
+is then the half-ellipse cut off at the mask's half-width `a < r`, and
+renormalized to unit area:
+
+```text
+K(t) = 2 √(1 − (t/r)²) / (π r A)     for |t| ≤ a, and 0 beyond,
+A = (2/π) (s √(1 − s²) + arcsin s),   s = a/r,
+```
+
+where `r` is the radius of the fiber image, `a` the mask's half-width, and A
+the fraction of the image's light the mask keeps. With `a ≥ r` the mask
+clips nothing, and the kernel is the projected circle. The spectrograph's
+optics then blur the clipped image, so the LSF is `K ⊗ G`, with G a
+Gaussian.
+
+![The fiber image, the image clipped by a mask, and the top-hat of the
+mask's width, bare and blurred by the optics](figures/masked_fiber.png)
+
+*The masked fiber, for a fiber image of radius r and a mask of half-width
+a = 2r/3. Left: the fiber image on the slit (gray), the image clipped by the
+mask (blue), and the top-hat of the mask's full width 2a (dashed), each of
+unit area. Right: each convolved with the optics' Gaussian, of σ = r/3.*
+
+**The transfer function.** The clipped half-ellipse has corners at `±a`, so
+its transform has no closed form, and sampling it would round them off.
+`masked_fiber_transfer` instead substitutes `t = r sin θ`, under which the
+profile becomes `cos² θ`, smooth over the whole range kept:
+
+```text
+H(ν) = (2 / (π A)) ∫_{−θ_a}^{θ_a} cos² θ cos(u sin θ) dθ,   u = 2πν r,   θ_a = arcsin(a/r),
+```
+
+and integrates it by Gauss-Legendre quadrature in θ, on `n_nodes` nodes
+(128 by default). The integrand oscillates about `u θ_a / π` times, so the
+quadrature is accurate to about 1e-12 for `u ≲ n_nodes/2`:
+
+- Against 2048 nodes, the default 128 differ by at most 1.9e-13 up to
+  u = 100, for a = r/2, 2r/3 and r, and by 1.1e-7 at u = 128 for a = r, the
+  most oscillatory case (the notebook).
+
+- With `a ≥ r` it matches `projected_circle_transfer` to 5.0e-13 (128 nodes
+  up to u = 64, and 512 up to u = 250), which is the error of that
+  function's J₁ above x = 25 (`tests/test_kernels.py`,
+  `test_masked_fiber_unmasked`).
+
+- For masks clipping hard, lightly or not at all, its area is within 2.2e-16
+  of 1 and `H` within 1.1e-14 of a numerical transform of the profile
+  (`test_masked_fiber_transfer`).
+
+How far in `u` the quadrature must hold depends on the blur. Beyond
+`u = 64`, G's factor `exp(−u²σ_G²/2r²)` is below `exp(−32)` = 1.3e-14 for
+σ_G ≥ r/8, so the default 128 nodes then serve any plan; a banded plan
+evaluates K's transfer function no further than that point,
+`u = 8r/σ_G`, in any case. For a narrower blur, or a bare kernel at high
+frequencies, raise `n_nodes` to about `16 r/σ_G`.
+
+**Gradients.** The kernel is differentiable in both widths, r and a, on both
+sides of `a = r`. At `a = r` the area A and the angle θ_a have infinite
+derivatives, so for `a ≥ r` grasp takes `θ_a = π/2` and `A = 1` directly,
+behind a double `where`, and the gradients are finite there too. The
+first derivative in a is continuous at `a = r`, where it is zero (the
+boundary term vanishes with `cos θ_a`), but the second is not: as the mask
+opens toward the image's edge, `H` approaches its unclipped value as
+`(r − a)^(3/2)`, and its derivative as `(r − a)^(1/2)` (the notebook). The
+tests check both gradients against finite differences on both sides of
+`a = r`, and against their unclipped values at and beyond it
+(`test_masked_fiber_gradients`).
+
+**As an instrument.** Give the mask as K and the optics as G. In λ, for a
+fiber image of radius 0.15 Å, a mask of half-width 0.1 Å and optics of
+σ = 0.05 Å ([`usage.md`](usage.md)):
+
+```python
+fiber = LSF(sigma_lambda=0.05,                                      # the optics' blur, Å
+            transfer=lambda nu, lam: kernels.masked_fiber_transfer(nu, 0.15, 0.1),
+            reach=lambda lam: np.full(np.shape(lam), 0.1))           # the mask's half-width
+```
+
+K's reach is the mask's half-width, `min(a, r)`; the plan adds 8σ_G for G.
+
+**Two approximations, and the optics' σ.**
+
+- **The slit approximation** replaces the clipped image by the top-hat of
+  the mask's full width, `tophat_transfer(nu, 2 * a)`. The clipped
+  half-ellipse is a rounded top-hat: at `a = r/2` its edges are 0.87 of its
+  center, and at `a = 2r/3` 0.75. The top-hat is broader in dispersion, by
+  1.9% at `a = r/2` and 3.8% at `a = 2r/3`; convolved with the optics'
+  Gaussian of σ = r/3, its FWHM is 1.371 r against the masked fiber's
+  1.315 r (the notebook). `masked_fiber_transfer` makes the approximation
+  unnecessary.
+
+- **The optics' blur** from a ray trace is often quoted as a radial rms in
+  two dimensions. For a circular Gaussian that is √2 times the dispersion
+  along the dispersion direction, which is G's σ.
+
+### Generalized Gaussian
+
+```text
+K(t) = exp(−|t/α|^β) / (2α Γ(1 + 1/β)),   α = FWHM / (2 (ln 2)^(1/β)),
+```
+
+where β is the shape exponent and Γ the gamma function.
+
+- β = 2 is a Gaussian, β = 1 a Laplacian, and β → ∞ tends to a top-hat.
+  β > 2 gives the flat top and low wings of fiber LSFs, which a Gaussian
+  cannot fit: Robertson (2017) fits AAOmega with β = 2.4174 (FWHM
+  3.450 pixels, including the pixel; `tests/test_kernels.py`,
+  `test_generalized_gaussian_aaomega`). Rix & White (1992) used the same
+  family, a Gaussian whose exponent differs from 2, for the kurtosis of a
+  galaxy's LOSVD.
+
+- **No closed-form transform** for general β, so it is used as a **sampled
+  kernel** (below): sample `generalized_gaussian_profile(t, fwhm, beta)` and
+  pass the samples to `sampled_transfer`.
+
+- The profile and its normalization (`gammaln`) are pure JAX, so gradients
+  with respect to **both the width and the shape β** flow through the
+  samples (`test_generalized_gaussian_shape_gradient`). This is the
+  simplest way to fit an LSF's shape.
+
+### Moffat (truncated)
+
+```text
+K(t) ∝ (1 + (t/α)²)^−β     for |t| ≤ cutoff, and 0 beyond,
+α = FWHM / (2 √(2^(1/β) − 1)),
+```
+
+where β is the power-law index and `cutoff` the half-width at which the
+profile is truncated.
+
+- The Moffat has a Gaussian-like core and power-law wings, which suit
+  scattered light. NGSL's measured LSF is a Moffat with β = 1.52 and a core
+  FWHM of 3.54 Å on G430L (8.38 Å on G750L), truncated at ±15 detector
+  pixels (41.2 and 73.2 Å) ([`tests/data/README.md`](../tests/data/README.md)).
+
+- **Normalization** is in closed form,
+  `∫(1 + u²)^−β du = u ₂F₁(½, β; 3/2; −u²)`, evaluated with SciPy, so the
+  shape parameters are static.
+
+- **No closed-form transform.** The transform of the untruncated Moffat
+  needs the modified Bessel function K_(β−½), which JAX lacks, and
+  truncation removes any closed form. So the Moffat is used as a **sampled
+  kernel**. Sampled every 0.01 Å, it reproduces the NGSL truths to 1.8e-6
+  (G430L) and 1.4e-7 (G750L) of the local flux, nearly all of it from the
+  sampling; every 0.0025 Å, to 4.1e-7 and 5.7e-8 (`tests/test_pixels.py`,
+  `test_ngsl_truths`). [`usage.md`](usage.md) works this case through.
+
+- The reference implementation (`grasp.reference`) has an exact Moffat,
+  from closed-form antiderivatives, for building truths.
+
+## Sampled kernels
+
+A kernel can be given as samples `k_j` at uniformly spaced offsets `t_j`,
+`Δt` apart: any LSF without a closed form (NGSL's Moffat), a binned LOSVD,
+or a pixel response measured by an experiment. As for a spectrum
+([`sampling.md`](sampling.md)), what lies between the samples is a choice,
+the **reading**, and grasp offers the same five (`reading=` in
+`kernels.sampled_transfer`, the plans' `sampled_transfer`, and
+`LSF.from_table` and `PRF.from_table`; see
+[`grasp.readings`](../src/grasp/readings.py)). With
+
+```text
+D(ν) = Σ_j k_j exp(−2πiν t_j) / Σ_j k_j
+```
+
+the samples' normalized discrete Fourier transform, each reading gives a
+kernel of unit area with an exact transform, `H(ν) = Φ(νΔt) D(ν)`:
+
+| `reading=` | the samples are | between or within them | Φ(x), x = νΔt |
+| --- | --- | --- | --- |
+| `"linear"` (the default) | point values | straight lines, falling to zero one step beyond each end | sinc²(x) |
+| `"cubic"` | point values | the interpolating cubic spline | sinc⁴(x) / (2/3 + cos(2πx)/3) |
+| `"bandlimited"` | point values | no content above their Nyquist frequency, `1/(2Δt)` | 1 for \|x\| < 1/2, else 0 |
+| `"constant"` | averages over bins Δt wide | flat within each bin (a histogram) | sinc(x) |
+| `"bandlimited-average"` | averages over bins Δt wide | a band-limited kernel | 1/sinc(x) for \|x\| < 1/2, else 0 |
+
+**Which reading.** Each kind of sample has a reading that recovers what was
+sampled. The table gives, for a Gaussian of σ = 100 km/s sampled off any
+lattice, the change in σ each reading makes and its largest error in `H` up
+to ν = 1/4 s/km, the Nyquist frequency of a 2 km/s grid. The linear,
+band-limited and band-limited-average entries are checked by
+`tests/test_kernels.py` (`test_sampled_reading_table`,
+`test_sampled_reading_variance`); the cubic and constant ones are from the
+notebook.
+
+| Samples, Δt | `"linear"` | `"cubic"` | `"bandlimited"` | `"constant"` | `"bandlimited-average"` |
+| --- | --- | --- | --- | --- | --- |
+| point values, 10 km/s | +0.083%, 6.1e-4 | 0, 3.0e-7 | **0, 4.3e-16** | +0.042%, 9.8e-3 | −0.042%, 3.1e-4 |
+| point values, 37 km/s | +1.13%, 8.3e-3 | 0, 6.4e-5 | **0, 3.6e-16** | +0.57%, 3.8e-2 | −0.57%, 4.2e-3 |
+| bin averages, 37 km/s | +1.70%, 1.2e-2 | +0.57%, 4.2e-3 | +0.57%, 4.2e-3 | +1.13%, 3.8e-2 | **0, 1.0e-15** |
+
+- **The linear reading** broadens what was sampled by a variance of
+  `Δt²/6`, the hat function's, as the linear reading of a spectrum does.
+  Bin averages carry the bin's own `Δt²/12` (Sheppard's correction), so the
+  linear reading of a histogram is `Δt²/4` too broad. It is the default
+  because it is local, keeps non-negative samples non-negative, and rounds
+  sharp kernels without ringing. It suits free non-parametric bins, sharp
+  kernels, and samples so fine that `Δt²/6` is negligible against the
+  kernel's variance.
+
+- **The cubic reading** adds no variance (its Φ is `1 − (πx)⁴/45` at low
+  frequency), and errs 2–3 orders of magnitude less than the linear reading
+  on point values of a smooth kernel, but between the samples it can go
+  negative.
+
+- **The band-limited readings** are exact for a smooth kernel that is well
+  sampled: to 1e-15 at σ = 2.7 Δt, and 2.7e-9 at σ = 2 Δt. At σ = Δt, as
+  for the rows of DESI's resolution matrix (Bolton & Schlegel 2010), no
+  reading recovers the kernel: the band-limited reading misses by 7.2e-3,
+  the Gaussian's own transfer function at the samples' Nyquist frequency,
+  and the linear one by 5.7e-2 (`test_sampled_reading_table`). Undersampled
+  or sharp, they ring, and between the samples they can go negative. Use
+  `"bandlimited"` for point values of a smooth function (a profile
+  tabulated from a formula, or a pixel response measured at sub-pixel
+  offsets) and `"bandlimited-average"` for averages over bins as wide as
+  the spacing (a histogram LOSVD).
+
+- **The flat reading** (`"constant"`) is the histogram itself. It suits
+  bin averages that are meant literally, as a kernel that is flat within
+  each bin.
+
+- **A pixel response given as a table** is point values of a smooth
+  function, so `"bandlimited"`, and it already contains the pixel:
+  `PRF.from_table` makes it a `PRF`, never an `LSF`, or the pixel is counted
+  twice ([`lsf_and_prf.md`](lsf_and_prf.md)).
+
+**Evaluation.**
+
+- `kernels.sampled_transfer` evaluates `H` as a direct sum, at a cost of
+  (frequencies) × (samples), which suits short kernels.
+
+- A plan's `sampled_transfer` (`FFTPlan.sampled_transfer`, and
+  `PixelPlan.sampled_transfer`, which calls it) evaluates the linear reading
+  by interpolating the kernel onto the plan's working grid and taking one
+  FFT. That is exact when the samples fall on grid nodes, matching the
+  direct sum to 1e-12 (`tests/test_fft.py`,
+  `test_sampled_transfer_matches_direct`), and otherwise accurate to second
+  order in the grid step for smooth kernels. A kernel with sharp edges, like
+  the top-hat, gets them rounded over one grid step; use its analytic
+  transform instead. The band-limited readings vanish above `1/(2Δt)`, so
+  it evaluates them as a direct sum over the plan's frequencies below that:
+  exact for any offsets, at a cost that is small when Δt is coarse, which
+  is when these readings matter. The cubic and flat readings are a direct
+  sum over every frequency: exact, at a cost of (frequencies) × (samples).
+
+- Measured on a Gaussian line smoothed by a Gaussian of σ = 40 km/s given
+  every 15.3 km/s, off the plan's grid: read to match its samples
+  (`"bandlimited"` for point values, `"bandlimited-average"` for bin
+  averages), the result matches the closed form as closely as the analytic
+  Gaussian's does (below 1e-10); read as
+  straight lines, it misses by 2.8e-3 (points) and 4.2e-3 (bins)
+  (`tests/test_fft.py`, `test_sampled_reading_line`).
+
+**Properties.**
+
+- The kernel need not be symmetric; an asymmetric kernel has a complex `H`.
+
+- `H` is linear in `k` apart from the normalization, under every reading,
+  so gradients with respect to the sample values come from autodiff with
+  no extra code, even though no analytic shape parameter exists.
+
+- An asymmetric kernel's mean is `Σ_j t_j k_j / Σ_j k_j` under every
+  reading, since every Φ is even and flat at ν = 0. A plan restores the
+  straight line it removes before the FFT shifted by the kernels' mean, so
+  pass it as `mean=` to the plan's call (as for the Gauss-Hermite series).
+
+## Kernels whose shape varies with wavelength
+
+Any kernel here can be the K of an instrument in λ whose scale or shape
+varies with λ, `LSF(sigma_lambda=..., transfer=..., reach=...)` or the same
+for a `PRF` ([`lsf_and_prf.md`](lsf_and_prf.md)). Then `transfer(nu, lam)`
+is K's transfer function at frequencies `nu` of shape `(1, F)` for the
+profile at wavelengths `lam` of shape `(L, 1)`, returning `(L, F)`, and
+`reach(lam)` its half-width at each λ. The analytic transfer functions in
+`grasp.kernels` broadcast so when their widths are computed from `lam`; for
+example, a fiber image whose radius `r_of(lam)` grows with λ:
+
+```python
+lsf = LSF(sigma_lambda=sigma_of,
+          transfer=lambda nu, lam: kernels.projected_circle_transfer(nu, r_of(lam)),
+          reach=r_of)
+```
+
+A sampled kernel's `sampled_transfer` takes one array of frequencies, so it
+is called on the flattened frequencies and reshaped; `LSF.from_table` and
+`PRF.from_table` do this for a table that is the same at every wavelength.
+With the Gaussian factor G of at least 1.5 grid steps, the banded sums are
+exact for sharp kernels too. On unit tones, the top-hat, rotation,
+macroturbulence, projected circle, fiber LSF, generalized Gaussian and
+Moffat, each convolved with G, err by at most 1.6e-11 up to 0.3 cycles per
+grid step, and 3.2e-6 near the Nyquist frequency, below the 1.5e-5 of the
+Gaussian alone. Without G, a top-hat 10 grid steps wide, summed at the
+nodes, errs by up to 8.5e-2 (`tests/test_direct.py`, `test_kernel_tones`).
+
+## Validation
+
+[`tests/test_kernels.py`](../tests/test_kernels.py) checks:
+
+- each analytic transfer function against a numerical Fourier transform of
+  its profile, to 1e-10, the Gauss-Hermite series' and the masked fiber's
+  too, with their unit area; the series' mean, and its moments, which
+  return h₃ and h₄;
+
+- the macroturbulence profile against Gray's radial and tangential disk
+  integrals, by quadrature, to 1e-12;
+
+- J₁ against `scipy.special.j1` up to x = 3000, to 2e-11;
+
+- the masked fiber against the projected circle when the mask clips nothing,
+  and its profile's support;
+
+- sampled kernels against the transforms of their interpolants, including
+  an asymmetric one, to 1e-11, and the change in variance each reading
+  makes;
+
+- Robertson's fiber constants against his paper, and the generalized
+  Gaussian against his AAOmega fit;
+
+- gradients of every width and shape parameter (including ε, h₃, h₄, both
+  widths of the masked fiber, and sampled values) against finite
+  differences, to second order, and finite, zero gradients at zero width.
+
+[`tests/test_fft.py`](../tests/test_fft.py) checks the Gauss-Hermite series
+through a plan: a line on a sloped continuum against its closed form, on a
+lattice (1.9e-13 at z = 0, 1.6e-12 at z = 0.1) and off any lattice by
+spreading (9.5e-13), and narrower than a grid step (3.3e-13); and the bare
+top-hat, rotation and macroturbulence kernels on unresolved features,
+against the reference.
+
+## References
+
+- Bolton, A. S. & Schlegel, D. J. 2010, PASP 122, 248: fiber PSFs, and
+  resolution matrices.
+
+- Cappellari, M. 2017, MNRAS 466, 798: the Gauss-Hermite series by its
+  analytic transform.
+
+- Gray, D. F. 2005, *The Observation and Analysis of Stellar Photospheres*,
+  3rd ed.: rotation and radial-tangential macroturbulence.
+
+- Rix, H.-W. & White, S. D. M. 1992, MNRAS 254, 389; Rix, H.-W. et al.
+  1997, ApJ 488, 702: LOSVD families, and why the series has no h₁ or h₂.
+
+- Robertson, J. G. 2013, PASA 30, e048; 2017, PASA 34, e035: the projected
+  circle and the fiber LSF.
+
+- van der Marel, R. P. & Franx, M. 1993, ApJ 407, 525; van der Marel, R. P.
+  et al. 1994, MNRAS 268, 521 and 271, 99: the Gauss-Hermite series.
+
+See [`references.md`](references.md) for what grasp takes from each.

@@ -1,0 +1,475 @@
+"""Tests for grasp.kernels and grasp.resolution: normalization, transforms, gradients."""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from jax.test_util import check_grads
+from scipy.integrate import quad
+from scipy.special import erf, j1
+
+from grasp import kernels, readings
+from grasp.resolution import sigma_from_R, subtract_quadrature
+from analytic import macroturbulence_profile as macroturbulence_profile_np
+from analytic import rotation_profile as rotation_profile_np
+
+# frequencies spanning the core and the far tail of every kernel tested
+NU = np.array([0.0, 1e-4, 0.003, 0.03, 0.08, 0.2, 0.45, 1.3])
+
+# (profile, transfer, width, support) for the symmetric analytic kernels
+KERNELS = {
+    "gaussian": (lambda t: kernels.gaussian_profile(t, 3.0),
+                 lambda nu: kernels.gaussian_transfer(nu, 3.0), 30.0),
+    "tophat": (lambda t: kernels.tophat_profile(t, 5.0),
+               lambda nu: kernels.tophat_transfer(nu, 5.0), 2.5),
+}
+for eps in (0.0, 0.6, 1.0):
+    KERNELS[f"rotation_eps{eps}"] = (lambda t, e=eps: kernels.rotation_profile(t, 4.0, e),
+                                     lambda nu, e=eps: kernels.rotation_transfer(nu, 4.0, e),
+                                     4.0)
+# infinite support, but the mass beyond 6ζ is ~1e-17
+KERNELS["macroturbulence"] = (lambda t: kernels.macroturbulence_profile(t, 3.0),
+                              lambda nu: kernels.macroturbulence_transfer(nu, 3.0), 18.0)
+
+
+def cosine_transform(profile, nu, support):
+    """∫ K(t) cos(2πνt) dt over ``|t| < support``, by adaptive quadrature."""
+    f = lambda t: float(profile(jnp.asarray(t))) * np.cos(2 * np.pi * nu * t)
+    value, _ = quad(f, -support, support, epsabs=1e-13, epsrel=1e-12, limit=400,
+                    points=[0.0])
+    return value
+
+
+@pytest.mark.parametrize("name", KERNELS)
+def test_transfer_is_transform_of_profile(name):
+    """Each transfer function is the Fourier transform of its profile, with H(0) = 1."""
+    profile, transfer, support = KERNELS[name]
+    numeric = np.array([cosine_transform(profile, nu, support) for nu in NU])
+    assert np.allclose(transfer(jnp.asarray(NU)), numeric, rtol=0, atol=1e-10)
+    assert transfer(jnp.zeros(1))[0] == pytest.approx(1.0, abs=1e-15)
+
+
+@pytest.mark.parametrize("epsilon", [0.0, 0.6, 1.0])
+def test_rotation_profile_matches_analytic(epsilon):
+    """The JAX rotation profile agrees with the independent NumPy one."""
+    t = np.linspace(-5, 5, 101)
+    assert np.allclose(kernels.rotation_profile(t, 4.0, epsilon),
+                       rotation_profile_np(t, 4.0, epsilon), rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("component", ["radial", "tangential"])
+def test_macroturbulence_profile(component):
+    """Gray's radial and tangential disk integrals both give the closed-form profile.
+
+    Its FWHM is 0.69945 ζ.
+    """
+    zeta = 3.0
+    t = np.linspace(-15, 15, 61)
+    K = kernels.macroturbulence_profile(t, zeta)
+    assert np.allclose(K, macroturbulence_profile_np(t, zeta, component), rtol=1e-12, atol=1e-16)
+    half_max = kernels.macroturbulence_profile(0.6994548019 * zeta / 2, zeta)
+    assert half_max == pytest.approx(kernels.macroturbulence_profile(0.0, zeta) / 2, rel=1e-8)
+
+
+def test_j1():
+    """J1 matches scipy on both sides of the switch to the asymptotic expansion."""
+    u = np.concatenate([np.linspace(0, 30, 3001), np.linspace(30, 3000, 3001)])
+    assert np.max(np.abs(kernels._j1(jnp.asarray(u)) - j1(u))) < 2e-11
+
+
+def test_rotation_transfer_closed_form():
+    """At large u, H matches the closed form evaluated with scipy's J1."""
+    nu = np.linspace(0.001, 20.0, 5000)
+    vsini, epsilon = 50.0, 0.6
+    c1 = 2 * (1 - epsilon) / (np.pi * (1 - epsilon / 3))
+    c2 = epsilon / (2 * (1 - epsilon / 3))
+    u = 2 * np.pi * nu * vsini
+    truth = c1 * np.pi * j1(u) / u + c2 * 4 * (np.sin(u) - u * np.cos(u)) / u**3
+    assert np.max(np.abs(kernels.rotation_transfer(nu, vsini, epsilon) - truth)) < 1e-11
+
+
+def test_sampled_triangle():
+    """Samples (0, 1, 0) interpolate to a triangle, whose transform is sinc²."""
+    dt = 0.7
+    t = np.array([-dt, 0.0, dt])
+    H = kernels.sampled_transfer(jnp.asarray(NU), t, jnp.array([0.0, 1.0, 0.0]))
+    assert np.allclose(H, np.sinc(NU * dt)**2, rtol=0, atol=1e-14)
+
+
+def test_sampled_asymmetric():
+    """An asymmetric sampled kernel has the complex transform of its interpolant."""
+    t = np.linspace(-1.0, 2.0, 7)
+    k = np.array([0.0, 0.5, 2.0, 1.0, 0.7, 0.2, 0.0])
+    interp = lambda s: np.interp(s, t, k, left=0.0, right=0.0)
+    area, _ = quad(interp, t[0], t[-1], points=t, limit=200)
+    for nu in NU[1:]:
+        re, _ = quad(lambda s: interp(s) * np.cos(2 * np.pi * nu * s), t[0], t[-1],
+                     points=t, limit=400, epsabs=1e-13)
+        im, _ = quad(lambda s: -interp(s) * np.sin(2 * np.pi * nu * s), t[0], t[-1],
+                     points=t, limit=400, epsabs=1e-13)
+        H = kernels.sampled_transfer(jnp.array([nu]), t, jnp.asarray(k))[0]
+        assert abs(H - (re + 1j * im) / area) < 1e-11
+
+
+GAUSS_HERMITE = [(1.3, 0.12, -0.07), (0.7, -0.2, 0.15), (2.0, 0.3, 0.3)]
+
+
+@pytest.mark.parametrize("sigma, h3, h4", GAUSS_HERMITE)
+def test_gauss_hermite_transfer(sigma, h3, h4):
+    """The series' closed-form transfer function is its profile's transform; unit area; its mean.
+
+    van der Marel & Franx (1993), eq. A7, in grasp's convention exp(−2πiνt).
+    Against quadrature, to 1e-10 at every frequency in NU.
+    """
+    K = lambda t: float(kernels.gauss_hermite_profile(t, sigma, h3, h4))
+    half = 12 * sigma
+    for nu in NU:
+        re = quad(lambda t: K(t) * np.cos(2 * np.pi * nu * t), -half, half, limit=400,
+                  epsabs=1e-13)[0]
+        im = quad(lambda t: -K(t) * np.sin(2 * np.pi * nu * t), -half, half, limit=400,
+                  epsabs=1e-13)[0]
+        H = complex(kernels.gauss_hermite_transfer(jnp.array([nu]), sigma, h3, h4)[0])
+        assert abs(H - (re + 1j * im)) < 1e-10
+    assert quad(K, -half, half, epsabs=1e-14)[0] == pytest.approx(1, abs=1e-12)
+    mean = quad(lambda t: t * K(t), -half, half, epsabs=1e-14)[0]
+    assert mean == pytest.approx(float(kernels.gauss_hermite_mean(sigma, h3, h4)), abs=1e-12)
+
+
+@pytest.mark.parametrize("sigma, h3, h4", GAUSS_HERMITE)
+def test_gauss_hermite_moments(sigma, h3, h4):
+    """The unit-area series' Gauss-Hermite moments return its coefficients: h₀ = 1, h₁ = h₂ = 0, h₃, h₄.
+
+    van der Marel et al. (1994, II), eq. 21, with ``γ`` the series'
+    normalization: ``h_m = (2√π/γ) ∫ K α(w) H_m(w) dt``, the H_m of
+    van der Marel & Franx (1993), eq. A5. This pins their normalization.
+    """
+    K = lambda t: float(kernels.gauss_hermite_profile(t, sigma, h3, h4))
+    gamma = 1 / (1 + np.sqrt(6) / 4 * h4)
+    hermite = [lambda w: 1.0, lambda w: np.sqrt(2) * w, lambda w: (2 * w**2 - 1) / np.sqrt(2),
+               lambda w: (2 * w**3 - 3 * w) / np.sqrt(3),
+               lambda w: (4 * w**4 - 12 * w**2 + 3) / np.sqrt(24)]
+    for m, H in enumerate(hermite):
+        f = lambda t: K(t) * np.exp(-0.5 * (t / sigma)**2) / np.sqrt(2 * np.pi) * H(t / sigma)
+        moment = 2 * np.sqrt(np.pi) / gamma * quad(f, -12 * sigma, 12 * sigma, epsabs=1e-14)[0]
+        assert moment == pytest.approx([1.0, 0.0, 0.0, h3, h4][m], abs=1e-11)
+
+
+def test_gauss_hermite_is_gaussian_at_zero():
+    """With h₃ = h₄ = 0 the series is the Gaussian, exactly, and its mean is 0."""
+    nu = jnp.asarray(NU)
+    H = kernels.gauss_hermite_transfer(nu, 1.3, 0.0, 0.0)
+    assert np.array_equal(np.asarray(H.real), np.asarray(kernels.gaussian_transfer(nu, 1.3)))
+    assert np.all(np.asarray(H.imag) == 0)
+    assert kernels.gauss_hermite_mean(1.3, 0.0, 0.1) == 0.0
+
+
+def test_gauss_hermite_gradients():
+    """Gradients in σ, h₃ and h₄ match finite differences, also at h₃ = h₄ = 0; at σ = 0 they are finite."""
+    nu = jnp.asarray(NU)
+    for p in ((1.3, 0.12, -0.07), (1.3, 0.0, 0.0)):
+        for part in (jnp.real, jnp.imag):
+            check_grads(lambda s, a, b: part(kernels.gauss_hermite_transfer(nu, s, a, b)), p,
+                        order=2)
+    g = jax.grad(lambda s: jnp.sum(jnp.abs(kernels.gauss_hermite_transfer(nu, s, 0.1, 0.1))))(0.0)
+    assert np.isfinite(g)
+    assert np.allclose(kernels.gauss_hermite_transfer(nu, 0.0, 0.1, 0.1), 1.0)
+
+
+def gaussian_samples(dt, kind, sigma=100.0):
+    """A Gaussian of dispersion sigma as point samples or bin averages every dt, off any lattice."""
+    t = np.arange(-10 * sigma - 0.37 * dt, 10 * sigma, dt)
+    if kind == "point":
+        return t, np.exp(-0.5 * (t / sigma)**2)
+    lo, hi = (t - dt / 2) / (np.sqrt(2) * sigma), (t + dt / 2) / (np.sqrt(2) * sigma)
+    return t, 0.5 * (erf(hi) - erf(lo))
+
+
+@pytest.mark.parametrize("dt", [10.0, 37.0])
+@pytest.mark.parametrize("kind, reading, extra", [
+    ("point", "linear", 1 / 6), ("point", "bandlimited", 0.0), ("point", "cubic", 0.0),
+    ("point", "constant", 1 / 12), ("point", "bandlimited-average", -1 / 12),
+    ("bin", "linear", 1 / 4), ("bin", "bandlimited", 1 / 12), ("bin", "cubic", 1 / 12),
+    ("bin", "constant", 1 / 6), ("bin", "bandlimited-average", 0.0)])
+def test_sampled_reading_variance(dt, kind, reading, extra):
+    """Each reading turns a sampled Gaussian into one of variance σ² + extra Δt².
+
+    The piecewise-linear reading adds the hat's Δt²/6 and the histogram
+    (``"constant"``) the bin's Δt²/12; the cubic spline adds nothing at order
+    Δt² (its Φ is 1 + O(x⁴)). Bin averages carry the bin's Δt²/12
+    (Sheppard's correction), and the band-limited average reading removes
+    it. For σ = 100 km/s at Δt = 37 km/s the linear reading of point samples
+    is 1.13% too broad in σ. The variance is −ln|H|/(2π²ν²) at small ν.
+    """
+    sigma, nu0 = 100.0, 1e-5
+    t, k = gaussian_samples(dt, kind)
+    H = abs(kernels.sampled_transfer(jnp.array([nu0]), t, jnp.asarray(k), reading)[0])
+    assert -np.log(H) / (2 * np.pi**2 * nu0**2) == pytest.approx(sigma**2 + extra * dt**2, rel=1e-7)
+
+
+@pytest.mark.parametrize("kind, dt, reading, measured", [
+    ("point", 10.0, "linear", 6.13e-4), ("point", 10.0, "bandlimited", 0.0),
+    ("point", 10.0, "bandlimited-average", 3.07e-4),
+    ("point", 37.0, "linear", 8.32e-3), ("point", 37.0, "bandlimited", 0.0),
+    ("point", 37.0, "bandlimited-average", 4.23e-3),
+    ("bin", 37.0, "linear", 1.24e-2), ("bin", 37.0, "bandlimited", 4.18e-3),
+    ("bin", 37.0, "bandlimited-average", 0.0),
+    ("point", 50.0, "bandlimited", 2.68e-9),
+    ("point", 100.0, "linear", 5.7e-2), ("point", 100.0, "bandlimited", 7.2e-3)])
+def test_sampled_reading_table(kind, dt, reading, measured):
+    """The table in doc/kernels.md: each reading's largest error in H for a sampled Gaussian.
+
+    σ = 100 km/s, off any lattice, up to ν = 1/4 (a 2 km/s grid's Nyquist).
+    The reading that matches the samples is exact: 4.3e-16 (point values,
+    10 km/s), 3.6e-16 (37 km/s) and 1.0e-15 (bin averages), and 2.7e-9 at
+    σ = 2Δt, where the samples just resolve the Gaussian. At σ = Δt, as for
+    the rows of DESI's resolution matrix (doc/references.md, Bolton &
+    Schlegel), neither reading recovers it: 5.7e-2 (linear) and 7.2e-3
+    (band-limited, the Gaussian's transfer function at the samples' Nyquist).
+    """
+    t, k = gaussian_samples(dt, kind)
+    nu = jnp.linspace(0.0, 0.25, 2001)
+    H = kernels.sampled_transfer(nu, t, jnp.asarray(k), reading)
+    error = np.max(np.abs(H - kernels.gaussian_transfer(nu, 100.0)))
+    if measured == 0.0:
+        assert error < 1e-13
+    else:
+        assert error == pytest.approx(measured, rel=0.01)
+
+
+def test_sampled_reading_refused():
+    """An unknown reading is refused."""
+    with pytest.raises(ValueError, match="reading"):
+        kernels.sampled_transfer(jnp.asarray(NU), np.array([-1.0, 0.0, 1.0]), jnp.ones(3), "box")
+
+
+# --- gradients -------------------------------------------------------------
+
+@pytest.mark.parametrize("width", [0.3, 3.0])
+def test_transfer_gradients(width):
+    """Autodiff matches finite differences for every width parameter."""
+    nu = jnp.asarray(NU)
+    check_grads(lambda s: kernels.gaussian_transfer(nu, s), (width,), order=2)
+    check_grads(lambda w: kernels.tophat_transfer(nu, w), (width,), order=2)
+    check_grads(lambda v: kernels.rotation_transfer(nu, v, 0.6), (width,), order=2)
+    check_grads(lambda e: kernels.rotation_transfer(nu, width, e), (0.6,), order=2)
+    check_grads(lambda z: kernels.macroturbulence_transfer(nu, z), (width,), order=2)
+
+
+def test_zero_width_gradients():
+    """At zero width every transfer function is 1 with a finite (zero) gradient."""
+    nu = jnp.asarray(NU)
+    for f in (kernels.gaussian_transfer, kernels.tophat_transfer,
+              lambda n, w: kernels.rotation_transfer(n, w, 0.6),
+              kernels.macroturbulence_transfer):
+        assert np.allclose(f(nu, 0.0), 1.0)
+        g = jax.jacfwd(lambda w: f(nu, w))(0.0)
+        assert np.all(np.isfinite(g)) and np.allclose(g, 0.0)
+
+
+@pytest.mark.parametrize("reading", readings.READINGS)
+def test_sampled_gradient(reading):
+    """Gradients with respect to the sample values match finite differences, under every reading."""
+    t = np.linspace(-2.0, 2.0, 9)
+    k = jnp.asarray(np.exp(-0.5 * t**2))
+    check_grads(lambda k: kernels.sampled_transfer(jnp.asarray(NU), t, k, reading).real, (k,),
+                order=1)
+
+
+def test_jit_and_vmap():
+    """Transfer functions compile and batch over widths."""
+    nu = jnp.asarray(NU)
+    f = jax.jit(jax.vmap(lambda v: kernels.rotation_transfer(nu, v, 0.6)))
+    batch = f(jnp.array([1.0, 10.0, 100.0]))
+    assert batch.shape == (3, len(NU))
+    assert np.allclose(batch[1], kernels.rotation_transfer(nu, 10.0, 0.6))
+
+
+# --- resolution ------------------------------------------------------------
+
+def test_sigma_from_R():
+    """R = 80,000 is a 1.59 km/s dispersion."""
+    assert sigma_from_R(80_000) == pytest.approx(299792.458 / (80_000 * 2.354820045), rel=1e-9)
+
+
+def test_subtract_quadrature():
+    """Quadrature subtraction is exact above the input width and safe at and below it."""
+    assert subtract_quadrature(5.0, 3.0) == pytest.approx(4.0)
+    check_grads(lambda s: subtract_quadrature(s, 3.0), (5.0,), order=2)
+    for sigma in (3.0, 2.0):
+        g = jax.grad(lambda s: subtract_quadrature(s, 3.0))(sigma)
+        assert subtract_quadrature(sigma, 3.0) == 0.0 and g == 0.0
+
+
+def test_projected_circle():
+    """The fiber-image kernel is the half-ellipse with transform 2 J1(u)/u."""
+    nu = np.linspace(0.001, 3.0, 500)
+    u = 2 * np.pi * nu * 2.5
+    assert np.max(np.abs(kernels.projected_circle_transfer(nu, 2.5) - 2 * j1(u) / u)) < 1e-11
+    t = np.linspace(-2.5, 2.5, 200_001)
+    assert np.trapezoid(kernels.projected_circle_profile(t, 2.5), t) == pytest.approx(1, abs=1e-6)
+
+
+# mask half-widths for a fiber image of radius 2.5: clipped hard, lightly, and not at all
+MASKS = [0.5, 1.5, 2.4, 2.5, 4.0]
+
+
+@pytest.mark.parametrize("half_width", MASKS)
+def test_masked_fiber_transfer(half_width):
+    """The masked fiber has unit area, and its transfer function is its profile's transform.
+
+    Against adaptive quadrature over the kept part, ``|t| ≤ min(a, r)``.
+    Measured: area within 2.2e-16 of 1, H within 1.1e-14 of the
+    quadrature, and H(0) within 1.1e-14 of 1 (the Gauss-Legendre sum).
+    """
+    radius = 2.5
+    support = min(half_width, radius)
+    profile = lambda t: kernels.masked_fiber_profile(t, radius, half_width)
+    area = quad(lambda t: float(profile(t)), -support, support, epsabs=1e-14, epsrel=1e-13,
+                limit=400)[0]
+    assert area == pytest.approx(1, abs=1e-12)
+    numeric = np.array([cosine_transform(profile, nu, support) for nu in NU])
+    H = kernels.masked_fiber_transfer(jnp.asarray(NU), radius, half_width)
+    assert np.allclose(H, numeric, rtol=0, atol=1e-10)
+    assert H[0] == pytest.approx(1.0, abs=1e-13)
+
+
+@pytest.mark.parametrize("half_width", [2.5, 4.0])
+@pytest.mark.parametrize("n_nodes, u_max", [(128, 64.0), (512, 250.0)])
+def test_masked_fiber_unmasked(half_width, n_nodes, u_max):
+    """A mask at least as wide as the fiber image leaves the projected circle.
+
+    With 128 nodes up to u = 2πνr = 64, and 512 up to u = 250. Measured:
+    5.0e-13 from `projected_circle_transfer`, which is its J1's error above
+    u = 25 (against scipy's J1, 1.1e-14 and 2.0e-15).
+    """
+    radius = 2.5
+    nu = jnp.linspace(0.0, u_max / (2 * np.pi * radius), 2001)
+    H = kernels.masked_fiber_transfer(nu, radius, half_width, n_nodes=n_nodes)
+    assert np.max(np.abs(H - kernels.projected_circle_transfer(nu, radius))) < 1e-12
+
+
+@pytest.mark.parametrize("half_width", MASKS)
+def test_masked_fiber_profile_support(half_width):
+    """The profile is zero beyond min(a, r) and positive within it."""
+    radius = 2.5
+    edge = min(half_width, radius)
+    t = edge * np.array([-1.5, -1.001, -0.999, 0.0, 0.999, 1.001, 1.5])
+    K = np.asarray(kernels.masked_fiber_profile(t, radius, half_width))
+    inside = np.abs(t) < edge
+    assert np.all(K[~inside] == 0.0) and np.all(K[inside] > 0.0)
+
+
+@pytest.mark.parametrize("half_width", [0.5, 1.5, 2.4, 2.5, 4.0])
+def test_masked_fiber_gradients(half_width):
+    """Gradients in the radius and the mask's half-width match finite differences.
+
+    With the mask at least as wide as the image, the gradient in the radius
+    is the projected circle's and the one in the half-width zero. At the
+    mask's edge, a = r, the first derivative is continuous (its boundary
+    term vanishes with cos θ_a) but the second is not. Before the double `where` in `kernels._masked` the
+    gradients were NaN for a ≥ r. Below a = r, H departs from its value
+    there as (r − a)^(3/2), and its derivative as (r − a)^(1/2), so a finite
+    difference straddling a = r errs by order √ε; there the gradients are
+    checked against their values instead.
+    """
+    nu = jnp.asarray(NU)
+    if half_width != 2.5:
+        check_grads(lambda r, a: kernels.masked_fiber_transfer(nu, r, a), (2.5, half_width),
+                    order=2)
+    if half_width >= 2.5:
+        g_r, g_a = jax.grad(lambda r, a: kernels.masked_fiber_transfer(nu, r, a).sum(),
+                            argnums=(0, 1))(2.5, half_width)
+        g_circle = jax.grad(lambda r: kernels.projected_circle_transfer(nu, r).sum())(2.5)
+        assert g_a == 0 and np.isclose(g_r, g_circle, rtol=1e-10)
+
+
+def test_moffat_profile():
+    """The truncated Moffat has unit area and matches the independent NumPy version."""
+    from analytic import moffat_profile as moffat_np
+    shape = dict(fwhm=3.54, beta=1.52, cutoff=41.2)
+    t = np.linspace(-45, 45, 900_001)
+    k = kernels.moffat_profile(t, **shape)
+    assert np.trapezoid(k, t) == pytest.approx(1, abs=1e-6)
+    assert np.allclose(k, moffat_np(t, **shape), rtol=1e-12, atol=0)
+
+
+def _fwhm_from_transfer(transfer, scale):
+    """FWHM of a symmetric kernel, by inverting its transfer function numerically."""
+    from scipy.optimize import brentq
+    nu = np.linspace(1e-9, 40 / scale, 200_001)
+    H = np.asarray(transfer(nu))
+    profile = lambda t: 2 * np.trapezoid(H * np.cos(2 * np.pi * nu * t), nu)
+    half = brentq(lambda t: profile(t) - profile(0.0) / 2, 1e-3 * scale, 3 * scale)
+    return 2 * half
+
+
+def test_fiber_lsf():
+    """Robertson's fiber LSF has the requested FWHM, and its blur minimizes that FWHM."""
+    fwhm = 2.5
+    measured = _fwhm_from_transfer(lambda nu: kernels.fiber_transfer(nu, fwhm), fwhm)
+    assert measured == pytest.approx(fwhm, rel=1e-4)
+    # a 5% larger or smaller blur gives a broader profile for the same fiber image
+    radius = fwhm / kernels.FIBER_FWHM_OVER_RADIUS
+    for factor in (0.95, 1.05):
+        sigma = factor * kernels.FIBER_SIGMA_OVER_RADIUS * radius
+        other = _fwhm_from_transfer(lambda nu: kernels.projected_circle_transfer(nu, radius)
+                                    * kernels.gaussian_transfer(nu, sigma), fwhm)
+        assert other > measured
+
+
+def test_fiber_lsf_robertson_2013():
+    """The fiber constants reproduce Robertson (2013, §6), which defines the profile.
+
+    For a projected circle of unit FWHM (radius 1/√3), Robertson's Figs 6
+    and 7 give a Gaussian of FWHM 0.3259 as the blur that minimizes the
+    final FWHM, at 0.9494, and one of FWHM 0.595 as restoring a final FWHM
+    of 1.00. Measured: 0.94947 and 0.99998. The constants, per unit-FWHM
+    circle, are a blur of FWHM 0.32591 and a final FWHM of 0.94947: the
+    paper truncates the last digit.
+    """
+    from grasp.resolution import SIGMA_TO_FWHM
+    radius = 1 / np.sqrt(3)
+    # the constants, in Robertson's units
+    assert kernels.FIBER_SIGMA_OVER_RADIUS * SIGMA_TO_FWHM * radius == pytest.approx(0.3259, abs=5e-5)
+    assert kernels.FIBER_FWHM_OVER_RADIUS * radius == pytest.approx(0.9494, abs=1e-4)
+    # Robertson's blurs, applied to the unit-FWHM circle
+    for blur, final, tol in ((0.3259, 0.9494, 1e-4), (0.595, 1.00, 5e-4)):
+        measured = _fwhm_from_transfer(lambda nu: kernels.projected_circle_transfer(nu, radius)
+                                       * kernels.gaussian_transfer(nu, blur / SIGMA_TO_FWHM), 1.0)
+        assert measured == pytest.approx(final, abs=tol)
+
+
+@pytest.mark.parametrize("beta", [1.0, 2.0, 2.4174, 6.0])
+def test_generalized_gaussian(beta):
+    """Unit area and the requested FWHM; β = 2 is the Gaussian."""
+    fwhm = 3.0
+    t = np.linspace(-60, 60, 1_200_001)
+    k = np.asarray(kernels.generalized_gaussian_profile(t, fwhm, beta))
+    assert np.trapezoid(k, t) == pytest.approx(1, abs=1e-6)
+    above = t[k >= k.max() / 2]
+    assert above[-1] - above[0] == pytest.approx(fwhm, abs=2e-4)
+    if beta == 2.0:
+        from grasp.resolution import SIGMA_TO_FWHM
+        core = np.abs(t) < 10 * fwhm
+        gauss = kernels.gaussian_profile(t[core], fwhm / SIGMA_TO_FWHM)
+        assert np.allclose(k[core], gauss, rtol=1e-12, atol=0)
+
+
+def test_generalized_gaussian_aaomega():
+    """Robertson's AAOmega fit, exp(-0.1854 |p|^2.4174), has FWHM 3.450 px."""
+    beta = 2.4174
+    alpha = 0.1854**(-1 / beta)
+    fwhm = 2 * alpha * np.log(2)**(1 / beta)
+    assert fwhm == pytest.approx(3.450, abs=1e-3)
+    p = np.linspace(-6, 6, 25)
+    k = np.asarray(kernels.generalized_gaussian_profile(p, fwhm, beta))
+    assert np.allclose(k / k.max(), np.exp(-0.1854 * np.abs(p)**beta), rtol=1e-12)
+
+
+def test_generalized_gaussian_shape_gradient():
+    """Gradients with respect to FWHM and shape pass through a sampled kernel."""
+    nu = jnp.linspace(0.0, 0.5, 40)
+    t = np.linspace(-10, 10, 201)
+    f = lambda fwhm, beta: kernels.sampled_transfer(
+        nu, t, kernels.generalized_gaussian_profile(t, fwhm, beta)).real
+    check_grads(f, (3.45, 2.4174), order=1)
