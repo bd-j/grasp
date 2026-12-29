@@ -79,9 +79,12 @@ NSIGMA = 8.0
 # rounding at 2 (tests/test_direct.py)
 MIN_SIGMA = 1.5
 # pixel averages: N_GL Gauss-Legendre nodes on each sub-interval, and
-# sub-intervals no wider than SUB_FRACTION dispersions (as for the truths)
+# sub-intervals no wider than SUB_FRACTION dispersions. Gauss-Legendre's error
+# on a Gaussian is about (Δ/σ)^(2n+1) (n!)⁴ (2n − 1)!! / ((2n + 1) ((2n)!)³)
+# of its peak for n points over Δ: 3e-17 for 8 points over one σ. Measured
+# against half-σ sub-intervals (the truths'), the weights agree to 1e-17
 N_GL = 8
-SUB_FRACTION = 0.5
+SUB_FRACTION = 1.0
 # the first pass's outputs reach this factor times `band_reach` beyond the end pixels
 BAND_MARGIN = 1.01
 # largest upsampling of the handoff grid, for an LSF narrower than MIN_SIGMA steps
@@ -394,20 +397,32 @@ def _kernel_weights(a, lam_k, delta, omega, keep, s, index, lam_u, s_u, span, s_
     + output-centered: ``Σ_ν e^{2πiν(a − λ_k)} Σ_j ω_j c H_j(ν) e^{2πiνδ_j}``;
     + input-centered: ``Σ_ν e^{2πiν(a − λ_k)} c H_k(ν) Σ_j ω_j e^{2πiνδ_j}``.
 
+    The frequencies are ``ν = f Δν`` from 0, so the sum over them is a
+    polynomial in ``z = e^{2πiΔν(a − λ_k)}``, evaluated by Horner's rule:
+    one complex exponential per node, not one per node and frequency.
+
     Returns
     -------
     w : ndarray of shape ``lam_k.shape``
         Weights before the trapezoid's measure.
     """
     nu, c = _frequencies(span, s_min)
-    to_start = np.exp(2j * np.pi * (a[:, None] - lam_k)[..., None] * nu)
+    z = np.exp(2j * np.pi * nu[1] * (a[:, None] - lam_k))
     points = omega[..., None] * np.exp(2j * np.pi * delta[..., None] * nu)
     if s_u is None:
         h = np.zeros(delta.shape + nu.shape, complex)
         h[keep] = _kernel_transfer(transfer, nu, (a[:, None] + delta)[keep], s[keep]) * c
-        return np.einsum("ckf,cf->ck", to_start, (points * h).sum(axis=1)).real
-    h = _kernel_transfer(transfer, nu, lam_u, s_u) * c
-    return np.einsum("ckf,ckf,cf->ck", to_start, h[index], points.sum(axis=1)).real
+        g = (points * h).sum(axis=1)
+        coefficient = lambda f: g[:, f, None]  # noqa: E731
+    else:
+        # by frequency, so each step of Horner's rule gathers from one row
+        h = np.ascontiguousarray((_kernel_transfer(transfer, nu, lam_u, s_u) * c).T)
+        p = points.sum(axis=1)
+        coefficient = lambda f: h[f][index] * p[:, f, None]  # noqa: E731
+    w = np.broadcast_to(coefficient(nu.size - 1), z.shape)
+    for f in range(nu.size - 2, -1, -1):
+        w = w * z + coefficient(f)
+    return w.real
 
 
 def _average_points(width, scale):

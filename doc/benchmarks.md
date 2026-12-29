@@ -116,8 +116,11 @@ varying LSF.
 
 Apple silicon, 10 cores, 32 GB; macOS, JAX 0.12, NumPy 2.5, sedpy 0.4.1.
 One full run of 14.5 minutes, on 2026-12-29; the cases of pixel averages
-read flat were re-timed after their build was made cheaper (below). Between
-runs, jitted calls agree within a few percent.
+read flat were re-timed after their build was made cheaper (below), and so,
+later that day, were the cases whose builds were made faster after it
+(segment sums, spreading off a lattice and banded sums; 195 cases, 8.3
+minutes; What follows). Their calls did not change, and the tables keep
+the full run's. Between runs, jitted calls agree within a few percent.
 
 ### The FFT path, banded sums and segment sums
 
@@ -162,7 +165,7 @@ readings), linear from `h/32`, and the cubic from `h/8` and `h/2`:
 | `pixel_segments` | 10⁶ | 29.1 | 49.8 | 375 | 95.9 | 27.4 |
 | `fft_sample`, gradient | 10⁶ | 42.7 | 69.3 | 516 | 128 | 43.0 |
 | `pixel_segments`, gradient | 10⁶ | 51.0 | 85.7 | 680 | 160 | 49.2 |
-| `pixel_segments`, build | 10⁶ | 3045 | 852 | 3312 | 1779 | 442 |
+| `pixel_segments`, build | 10⁶ | 411 | 852 | 3312 | 1779 | 442 |
 
 - **The exact evaluation is as fast as the cubic from `h/2`,** whose error is
   about 5e-5 of a narrow line's depth ([`accuracy.md`](accuracy.md)), and
@@ -172,12 +175,13 @@ readings), linear from `h/32`, and the cubic from `h/8` and `h/2`:
 - **Linear interpolation from `h/32`** costs 12 times the exact evaluation,
   and is less accurate than the cubic from `h/4`.
 
-- **Segment sums of the exact evaluation take the longest to build** among
-  the fast settings, 3.0 s at 10⁶ against 0.85 s for the cubic from `h/4`:
-  each pixel integrates the Kaiser-Bessel interpolant by 4 Gauss-Legendre
-  points per grid step, each reading 14 nodes, and the weights are then
-  merged per pixel and node. The result has a third fewer weights, and its
-  calls are faster. Building is once per plan.
+- **Segment sums of the exact evaluation build fastest** of the settings
+  timed: 0.41 s at 10⁶, against 0.44 s for the cubic from `h/2` and 0.85 s
+  for the cubic from `h/4`. Each node's Kaiser-Bessel window is integrated over
+  each pixel from its tabulated moments, one weight per pixel and node
+  (by 4 Gauss-Legendre points per grid step, merged per pixel and node, it
+  took 3.0 s). It has a third fewer weights than the cubic's, and its calls
+  are faster. Building is once per plan.
 
 - **Dense outputs** cost little more: at 10⁶, 30.4 ms exact, against 37.1 ms
   by the cubic from `h/4`.
@@ -193,9 +197,9 @@ The input's readings at `w` = 20, typical outputs, point samples:
 | `fft_cubic` | 0.344 | 4.33 | 54.1 | 115 | 83 | 140 | 156 | 208 |
 | `fft_pixels` | 0.346 | 4.41 | 55.4 | 122 | 45 | 57 | 230 | 270 |
 | `fft_pixels_bandlimited` | 0.136 | 1.62 | 20.6 | 43.3 | 0.99 | 8.1 | 70 | 96 |
-| `fft_linear_off` | 0.651 | 8.40 | 100 | 217 | 29 | 448 | 4141 | 744 |
-| `fft_cubic_off` | 0.821 | 10.1 | 114 | 260 | 32 | 483 | 4881 | 1213 |
-| `fft_pixels_off` | 0.628 | 8.00 | 105 | 199 | 36 | 460 | 4960 | 680 |
+| `fft_linear_off` | 0.651 | 8.40 | 100 | 217 | 12 | 95 | 1288 | 744 |
+| `fft_cubic_off` | 0.821 | 10.1 | 114 | 260 | 30 | 233 | 2037 | 1213 |
+| `fft_pixels_off` | 0.628 | 8.00 | 105 | 199 | 16 | 229 | 1736 | 680 |
 
 - **The band-limited readings are the fastest,** of point values or of pixel
   averages alike: their working grid is the input's lattice.
@@ -204,11 +208,12 @@ The input's readings at `w` = 20, typical outputs, point samples:
   grid 4 times finer than the input, with the output evaluated by the cubic
   from `h/4`, their default.
 
-- **Off a lattice, spreading doubles the call again,** and takes seconds to
-  build at 10⁶: the weights come from the spreading window's tabulated
+- **Off a lattice, spreading doubles the call again,** and takes 1.3–2.0 s
+  to build at 10⁶: the weights come from the spreading window's tabulated
   moments for each piece and node, about 52 per sample for straight lines,
   104 for the cubic spline, which also solves a tridiagonal system in each
-  call.
+  call. (Computing the window's moments at each piece's ends once, and
+  only the powers each reading needs, cut the build from 4.1–5.0 s.)
 
 - **The pixel reading's line correction** (the restored line's staircase;
   [`methods.md`](methods.md)) is in closed form on a lattice: before it was,
@@ -273,17 +278,20 @@ Build, typical outputs:
 | --- | --- | --- | --- | --- |
 | `fft_sample` | 0.91 | 6.1 | 56 | 218 |
 | `pixel_fused` | 31 | 34 | 83 | 224 |
-| `pixel_segments` | 32 | 338 | 3045 | 4110 |
-| `banded_lsf_var` | 32 | 213 | 1953 | 4202 |
+| `pixel_segments` | 3 | 26 | 411 | 1184 |
+| `banded_lsf_var` | 25 | 147 | 1397 | 2843 |
 | `banded_lsf_var_sample` | 5.9 | 56 | 441 | 1024 |
-| `banded_response_var` | 207 | 804 | 7260 | 15,733 |
+| `banded_response_var` | 114 | 287 | 1420 | 3274 |
 
-- **Banded plans take seconds to build at 10⁶.** What they cost is their
-  exponentials: one per node and Gauss-Legendre point for a Gaussian LSF, and
-  one complex one per node and frequency for a PRF, whose weights come from
-  inverting its transfer function. At 10⁶ and `w` = 20 that is 37 µs per
-  pixel for a Gaussian LSF, 8 µs per point sample and 137 µs per PRF pixel;
-  at `w` = 2000, whose bands are 100 times longer, 3.4 ms, 0.7 ms and 13 ms.
+- **Banded plans take 0.4–1.4 s to build at 10⁶.** What they cost is
+  their exponentials: one per node and Gauss-Legendre point for a Gaussian
+  LSF, 8 points per σ of pixel; and, for a PRF, whose weights come from
+  inverting its transfer function, one complex one per node, the sum over
+  frequencies following by Horner's rule. At 10⁶ and `w` = 20 that is 26 µs
+  per pixel for a Gaussian LSF, 8 µs per point sample and 27 µs per PRF
+  pixel; at `w` = 2000, whose bands are 100 times longer, 2.6 ms, 0.7 ms
+  and 2.3 ms. (With 16 points per σ of pixel, and one complex exponential
+  per node and frequency, they took 37 and 137 µs per pixel.)
 
 - `pixel_fused` takes about 30 ms even at 10⁴: it computes its pixel's
   transfer function eagerly in JAX, whose first call for each array shape
@@ -340,15 +348,25 @@ typical outputs' centers, `w` = 20:
 
 ## What follows
 
-These measurements leave two speedups for later (PLAN.md):
+The builds the first run pointed to were made faster on 2026-12-29, with
+the same weights to rounding, or closer to exact:
 
-1. The segment sums of the exact evaluation take 3.6 times the cubic's
-   build. Integrating the Kaiser-Bessel window over each grid step from its
-   tabulated moments, as spreading does, would replace the Gauss-Legendre
-   points.
+1. Segment sums of the exact evaluation, 7.4 times at 10⁶: the
+   Kaiser-Bessel window is integrated over each pixel from its tabulated
+   moments, as spreading does, instead of by Gauss-Legendre points. They
+   now agree with adaptive quadrature to 1e-13, against 1e-8 before
+   (`tests/test_pixels.py`).
 
-2. The banded build's exponentials: fewer Gauss-Legendre points per pixel,
-   or a closed form where σ hardly changes across a pixel; and the spreading
-   build off a lattice.
+2. Spreading off a lattice, 2–3 times: the window's cumulative moments are
+   computed once for each piece's end and the nodes its window reaches,
+   and only to the power each reading needs.
 
-A GPU run is left for when one is available.
+3. Banded sums, 1.5 times for a Gaussian LSF and 4–5 times for a PRF:
+   Gauss-Legendre sub-intervals of one σ instead of half a σ (their error
+   on a Gaussian is about 3e-17), and Horner's rule over the frequencies
+   at which a K ⊗ G is inverted.
+
+Left: the segment sums of the cubic and linear interpolants could take the
+same route as the exact one, the B-spline's moments tabulated instead of
+Gauss-Legendre points; they now build more slowly than it (0.85 s at 10⁶
+for the cubic from `h/4`). A GPU run is left for when one is available.

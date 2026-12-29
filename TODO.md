@@ -162,13 +162,17 @@
 
   - **Update.** `grasp.smoother`, `doc/accuracy.md`, `doc/usage.md`, tests that each bound holds on the cases of `tests/test_fft.py` and the test truths.
 
-- [ ] Speedups the benchmarks point to (`doc/benchmarks.md`, What follows).
+- [x] Speedups the benchmarks point to (`doc/benchmarks.md`, What follows).
+
+  - **Done (2026-12-29):** at 10⁶ samples, segment sums of the exact evaluation build in 0.41 s (was 3.0 s), spreading off a lattice in 1.3–2.0 s (4.1–5.0 s), a Gaussian LSF's banded sums in 1.4 s (2.0 s) and a PRF's in 1.4 s (7.3 s); the calls are unchanged.
 
   - **Segment sums of the exact evaluation** build 3.6 times slower than the cubic's (3.0 s against 0.85 s at 10⁶): each pixel integrates the Kaiser-Bessel interpolant by 4 Gauss-Legendre points per grid step, each reading 14 nodes. Integrating the window over each step from its tabulated moments, as spreading does, would replace the points.
 
   - **The banded build's exponentials:** one per node and Gauss-Legendre point for a Gaussian LSF (37 µs per pixel at 10⁶, w = 20), and one complex one per node and frequency for a PRF (137 µs per pixel). Fewer points per pixel, or a closed form where σ hardly changes across a pixel.
 
   - **The spreading build off a lattice:** 4–5 s at 10⁶, about 52 weights per sample for straight lines and 104 for the cubic spline.
+
+- [ ] Optionally, segment sums of the cubic and linear interpolants from the B-spline's tabulated moments, as the exact evaluation's now are: they build more slowly than it (0.85 s at 10⁶ for the cubic from `h/4`, against 0.41 s).
 
 - [ ] A GPU run of the benchmarks, with float32 against float64 (PLAN.md D9: float64 only, for now), when a GPU is available.
 
