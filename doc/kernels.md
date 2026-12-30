@@ -73,7 +73,13 @@ input's own resolution is subtracted from G in quadrature, which is exact
 for Gaussians and for nothing else; and in λ, the banded sums that apply the
 instrument are exact only for a kernel smoothed by a Gaussian of at least
 1.5 grid steps ([`lsf_and_prf.md`](lsf_and_prf.md), Banded sums). The
-fiber LSF below is an example.
+fiber LSF below is an example. G also stands for the blurs of a real
+instrument that no closed-form K describes: optical aberrations, defocus,
+flexure during an exposure, the detector's charge diffusion. Each is small,
+and several convolved together tend toward a Gaussian, so one G, of their
+combined dispersion, absorbs them. A blur large or lopsided enough to change
+the LSF's shape, rather than only widen it, is better measured and given
+as a table (`LSF.from_table`).
 
 **Any product of transfer functions, through the plans.** The plans
 underneath the `Smoother` (`grasp.fft.FFTPlan`, `grasp.pixels.PixelPlan`,
@@ -85,6 +91,36 @@ subtract an input's resolution from such kernels; the `Smoother` does that
 for its own.
 
 ## At a glance
+
+Every kernel in `grasp.kernels`, with its parameters, what it stands for
+and how it is given to grasp, how its transfer function is computed, and
+the far wings of its profile and of its transfer function. The reach is the
+half-width a plan reads out to (the `reach=` of an LSF or a PRF; for the
+named kernels, the `Smoother` sets it from the bounds). A kernel's
+transform falls as fast as its profile is smooth: a step at an edge gives
+`ν⁻¹`, an infinite slope `ν^(−3/2)`, a kink or a cusp `ν⁻²`, and `t⁻²`
+wings a kink in H at `ν = 0` (Which kernels are band-limited, below).
+
+| Kernel (functions) | Parameters | Role, and how it is given | Transfer function | Band-limited | Extent (reach) | Wings of K(t) | \|H(ν)\| at high ν |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Gaussian (`gaussian_*`) | σ | physical (σ_v, named) and instrumental (G of an LSF or PRF) | closed form | no | infinite (8σ) | `exp(−t²/2σ²)` | `exp(−2π²σ²ν²)` |
+| Gauss-Hermite series (`gauss_hermite_*`) | σ, h₃, h₄ | physical, an LOSVD (named); asymmetric for h₃ ≠ 0 | closed form, complex | no | infinite (8σ, plus its mean) | Gaussian × polynomial; may be negative | Gaussian × polynomial |
+| Rotation (`rotation_*`) | v sin i, ε | physical (named) | closed form, with J₁ | no | v sin i | zero beyond v sin i | `ν^(−3/2)`; `ν⁻²` at ε = 1 |
+| Macroturbulence (`macroturbulence_*`) | ζ | physical (named) | closed form | no | infinite (8ζ/√2) | `ζ exp(−t²/ζ²)/(√π t²)` | `ν⁻²` (a cusp) |
+| Top-hat (`tophat_*`) | full width | instrumental: a pixel, a filled slit (K) | closed form | no | width/2 | zero beyond | `ν⁻¹` |
+| Projected circle (`projected_circle_*`) | radius r | instrumental: a fiber's image (K) | closed form, with J₁ | no | r | zero beyond | `ν^(−3/2)` |
+| Fiber LSF (`fiber_transfer`) | FWHM | instrumental: the circle ⊗ the Gaussian of least FWHM | closed form; no profile | no | infinite: as an LSF, the circle is K (r) and the Gaussian G | Gaussian | Gaussian × `ν^(−3/2)` |
+| Masked fiber (`masked_fiber_*`) | r, mask half-width a | instrumental (K) | quadrature (Gauss-Legendre) | no | min(a, r) | zero beyond | `ν⁻¹` for a < r; `ν^(−3/2)` for a ≥ r |
+| Seeing clipped by a slit (`slit_*`) | seeing σ, slit half-width a, offset s | instrumental (K); asymmetric for s ≠ 0 | closed form, with the Faddeeva function; complex | no | a | zero beyond | `ν⁻¹` |
+| Moffat seeing in a slit (`slit_moffat_*`) | seeing FWHM, β, a, s | instrumental (K); asymmetric for s ≠ 0 | quadrature (Gauss-Legendre in ξ) | no | a | zero beyond | `ν⁻¹` |
+| Projected exponential disk (`exponential_disk_*`) | scale length h | the source, slitless (K) | closed form; profile by quadrature | no | infinite (36 h) | `√\|t\| exp(−\|t\|/h)` | `ν⁻³` |
+| sinc² (`sinc2_*`) | first zero δ | instrumental: diffraction, a rectangular pupil (K) | closed form | yes, zero above 1/δ | infinite (the user's choice) | `δ/(2π² t²)`, on average | `1 − νδ`, linear to zero at 1/δ |
+| Projected Airy pattern (`projected_airy_*`) | δ | instrumental: diffraction, a circular pupil (K) | closed form; profile by quadrature and an asymptotic form | yes, zero above 1/δ | infinite (the user's choice) | `2δ/(π³ t²)`, on average | `∝ (1 − νδ)^(3/2)` near 1/δ, zero above |
+| Lorentzian (`lorentzian_*`) | half-width γ | instrumental: a Fabry-Pérot (K); also natural and pressure broadening | closed form | no | infinite (the user's choice) | `γ/(π t²)` | `exp(−2πγ\|ν\|)` |
+| Voigt (`voigt_profile`) | σ, γ | the Lorentzian as K ⊗ the Gaussian as G | the product of theirs; no function | no | infinite (the user's choice) | `γ/(π t²)` | `exp(−2πγ\|ν\| − 2π²σ²ν²)` |
+| Generalized Gaussian (`generalized_gaussian_profile`) | FWHM, β | instrumental: measured LSF shapes | none: sampled | no | infinite (the samples' extent) | `exp(−\|t/α\|^β)` | `ν^−(1+β)`, unless β is even |
+| Moffat, truncated (`moffat_profile`) | FWHM, β, cutoff | instrumental: scattered light, NGSL's LSF | none: sampled | no | cutoff | `\|t\|^(−2β)`, then zero | `ν⁻¹` (a small step at the cutoff) |
+| Sampled (`sampled_transfer`) | the samples, their spacing Δt, a reading | any kernel given as values | exact for the reading | for the band-limited readings, above `1/(2Δt)` | the samples' extent | set by the samples | set by the reading: `ν⁻²` for `"linear"` |
 
 ![Each kernel's profile at a common FWHM against the Gaussian of that FWHM,
 in four groups](figures/kernels.png)
