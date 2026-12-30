@@ -237,10 +237,12 @@ save(fig, "kernels.png")
 # so each curve is its upper envelope: the largest `|H|` at or above each `ν`.
 # That envelope bounds what a working grid drops above its Nyquist frequency,
 # which is what makes a bare kernel ring (doc/methods.md). The Gauss-Hermite
-# series is complex; its modulus is shown. The diffraction kernels' transfer
-# functions are zero above `ν = 1/δ`, so their envelopes fall off the log axis
-# there; the eight colors are taken by the first two panels, so these are drawn in
-# the kernels' dark ink, as in `kernels.png`, told apart by line style.
+# series is complex; its modulus is shown. A third panel holds the kernels with
+# `t⁻²` wings, as the fourth row of `kernels.png` does: the diffraction kernels,
+# whose transfer functions are zero above `ν = 1/δ`, so that their envelopes fall
+# off the log axis there, and the Lorentzian and the Voigt profile, which fall
+# exponentially. The eight colors are taken by the first two panels, so these are
+# drawn in the kernels' dark ink, as in `kernels.png`, told apart by line style.
 
 # %%
 nu = np.linspace(0, 200, 400_001)
@@ -266,10 +268,13 @@ PANELS = [
         ("seeing in a slit ⊗ G", slit_optics(nu_j, w_slit), None),
     ]),
 ]
-# the band-limited kernels: (name, H, line style), in the dark ink
-DIFFRACTION_H = [("sinc²", kernels.sinc2_transfer(nu_j, delta_sinc2), "-"),
-                 ("projected Airy", kernels.projected_airy_transfer(nu_j, delta_airy),
-                  (0, (5, 1.5, 1, 1.5)))]
+# the kernels with t⁻² wings: (name, H, line style), in the dark ink
+WINGS_H = [("sinc²", kernels.sinc2_transfer(nu_j, delta_sinc2), "-"),
+           ("projected Airy", kernels.projected_airy_transfer(nu_j, delta_airy),
+            (0, (5, 1.5, 1, 1.5))),
+           ("Lorentzian", kernels.lorentzian_transfer(nu_j, gamma_lor), (0, (1, 1.5))),
+           ("Voigt, " r"$f_L = f_G$", kernels.gaussian_transfer(nu_j, sigma_voigt)
+            * kernels.lorentzian_transfer(nu_j, gamma_voigt), (0, (6, 2)))]
 
 
 def envelope(H):
@@ -291,23 +296,27 @@ for ax, (title, curves) in zip(axes, PANELS):
             # the asymptotic power law, above the curve's right end
             ax.text(40, 2.2 * env[nu.searchsorted(40)], law, color=c, fontsize=8,
                     ha="center", va="bottom")
-# the diffraction kernels: their envelopes are zero above 1/δ, drawn as a drop off
-# the bottom of the axis
+# the kernels with t⁻² wings: the diffraction kernels' envelopes are zero above
+# 1/δ, drawn as a drop off the bottom of the axis
 ax = axes[2]
 ax.loglog(nu[show], envelope(gauss_H)[show], color=GRAY, ls=(0, (3, 2)), lw=1.2,
           label="Gaussian")
-for name, H, ls in DIFFRACTION_H:
+for name, H, ls in WINGS_H:
     env = envelope(H)
     ax.loglog(nu[show], np.where(env > 0, env, 1e-30)[show], color=TEXT, ls=ls, lw=1.3,
               label=name)
-ax.text(2.5, 1e-3, "zero above\nν = 1/δ", color=TEXT2, fontsize=7.5, ha="left", va="center")
-for i, (ax, title) in enumerate(zip(axes, [p[0] for p in PANELS] + ["Diffraction kernels"])):
+ax.text(50, 3e-5, "sinc², Airy: zero\nabove ν = 1/δ", color=TEXT2, fontsize=7, ha="right",
+        va="center")
+for i, (ax, title) in enumerate(zip(axes, [p[0] for p in PANELS] + ["Kernels with t⁻² wings"])):
     ax.set_xlim(0.02, 60)
     ax.set_ylim(1e-6, 2)
     ax.set_xlabel("frequency ν × FWHM")
     ax.set_title(title)
-    # the third panel's lower left holds its cliffs; its upper right is empty
-    ax.legend(loc="upper right" if i == 2 else "lower left", fontsize=7, handlelength=1.6)
+    # the third panel's curves fill its left half; beyond ν ≈ 2.5 it is empty
+    if i == 2:
+        ax.legend(loc="upper right", fontsize=6.5, handlelength=1.6, borderaxespad=0.2)
+    else:
+        ax.legend(loc="lower left", fontsize=7, handlelength=1.6)
 axes[0].set_ylabel("largest |H| at or above ν")
 fig.tight_layout()
 save(fig, "kernels_transfer.png")
