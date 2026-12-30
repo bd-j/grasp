@@ -38,10 +38,10 @@ handled the same way. The one kernel item left in `TODO.md` is fitting
 instrumental parameters.
 
 **Phase 2 (the manual) is nearly done:** overview, glossary, sampling,
-kernels, LSF and PRF, usage, methods, accuracy, C3K and references are
-written, with eight notebooks and their figures (the ringing figures,
-2026-12-29, were the last). Left: a read for consistency, and the
-pedagogical document (`TODO.md`).
+kernels, diffraction in a slit's LSF (2026-12-30), LSF and PRF, usage,
+methods, accuracy, C3K and references are written, with eight notebooks and
+their figures (the ringing figures, 2026-12-29, were the last). Left: a read
+for consistency, and the pedagogical document (`TODO.md`).
 
 **Phase 3 is done but for a GPU run:** the timing benchmarks are ported
 and run (`doc/benchmarks.md`), the builds they pointed to are faster, and

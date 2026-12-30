@@ -184,6 +184,54 @@ relevance" (App. A), not the nominal one.
   NIRSpec test instruments take the JDox curves (`tests/data/README.md`),
   so they describe a uniformly illuminated shutter.
 
+## Casini, R. & de Wijn, A. G. 2014
+
+"On the Instrument Profile of Slit Spectrographs"
+([arXiv:1409.0137](https://arxiv.org/abs/1409.0137)). They derive the LSF of a slit
+spectrograph by the operator calculus of Fourier optics, for a slit filled
+with incoherent or coherent light, with the grating (or the collimator's
+smallest aperture) limiting the beam. They use it to test the common
+estimate of the LSF's width as the quadrature sum of the slit's and
+diffraction's widths. grasp takes the closed forms and the test; the
+derivation is summarized in [`diffraction.md`](diffraction.md).
+
+- **The incoherent LSF** (§II.A, eq. 24): the slit's image convolved with
+  sinc², in closed form with the sine integral, Wadsworth's (1897) result.
+  In grasp it is `tophat_transfer × sinc2_transfer`, and
+  `test_filled_slit_diffraction` checks it against eq. 24 to 8.9e-16 of
+  the peak. The same test checks the projected Airy pattern under a slit
+  against an analog derived for grasp ([`diffraction.md`](diffraction.md)).
+
+- **The coherent LSF** (§II, eq. 17): the square of the slit's image
+  convolved with sinc, for a field of uniform amplitude across the slit.
+  grasp does not build it: where it differs from eq. 24, the slit is one
+  to three λ/D wide, and astronomical light there is neither uniform nor
+  fully coherent ([`diffraction.md`](diffraction.md), Coherent light).
+
+- **Two parameters** (§II): the LSF depends only on `γ_S = w_S/f_C`, the
+  slit's width seen from the collimator, and `γ_G = λ/w_G`, the pupil's
+  diffraction width, both multiplied by the anamorphic magnification
+  `r = cos α/cos β`. These are grasp's w and δ. With their resolving powers
+  in the seeing and diffraction limits (§III, eqs. 33–34), and a
+  spectrograph that takes the telescope's beam and no more, they give
+  `δ/w = (λ/D)/φ`, for a slit of width φ on the sky.
+
+- **The quadrature sum** (Fig. 2): `√(γ_S² + γ_G²)` is right for
+  `γ_S ≫ γ_G`, 13% too large in the diffraction limit, and too large by up
+  to 25% (incoherent) and 80% (coherent) in between. Reproduced from eqs.
+  17 and 24 (`sandbox/slit-diffraction/widths.py`): 25.2% at `γ_S = 0.95 γ_G`
+  and 79.9% at `γ_S = 1.86 γ_G`. They also write that the incoherent FWHM
+  exceeds the coherent "by as much as 40%". The same equations give up to
+  64%, at `γ_S = 2 γ_G`, as their own two extremes, so close in `γ_S/γ_G`,
+  imply.
+
+- **Resolution and sampling** (§III, eqs. 25–31). For an LSF of FWHM Δ_LSF
+  sampled by pixels of width δ_cam, with `ζ = Δ_LSF/δ_cam`, they propose a
+  resolution element `Δλ(ζ) = δ_cam √(ζ² + 4 exp(−α ζ^q))`, with
+  `α = ln(4/3)` and q between 2.5 and 3, a rule of thumb that is 2δ_cam for
+  ζ ≲ 2 and Δ_LSF beyond. grasp does not use it: it applies the LSF and
+  the pixels themselves, rather than estimating a resolution.
+
 ## Anderson, J. & King, I. R. 2000
 
 "Toward High-Precision Astrometry with WFPC2. I. Deriving an Accurate
