@@ -225,6 +225,144 @@ a point source, as a function of the source's position
   limb darkening ε, `rotation_profile` and `rotation_transfer`
   ([`kernels.md`](kernels.md)). Section and page not yet checked.
 
+## Sargent, W. L. W. et al. 1977 and 1978
+
+"Velocity dispersions for 13 galaxies", ApJ 212, 326 (with Schechter,
+Boksenberg and Shortridge; 1977ApJ...212..326S), and "Dynamical evidence
+for a central mass concentration in the galaxy M87", ApJ 221, 731 (with
+Young, Boksenberg, Shortridge, Lynds and Hartwick; 1978ApJ...221..731S).
+The first introduces the Fourier quotient method for velocity dispersions.
+The second applies it to M87 and NGC 3379 and tests it further; only its
+§§III–V bear on grasp.
+
+- **The Fourier quotient** (1977 §III, eqs. 1–2; 1978 eq. 8). The galaxy's
+  spectrum G and a template star's S lie on one lattice in ln λ (1024
+  channels of Δ ln λ = 7.5e-5, 22.5 km/s). The quotient of their discrete
+  Fourier transforms is fitted by
+
+  ```text
+  G̃(k) / S̃(k) = γ exp[−½ (2πks/n)² + 2πikζ/n],   s = σ / (c Δ ln λ),   ζ = ln(1 + z) / Δ ln λ,
+  ```
+
+  where k is the frequency bin, n the number of channels, s and ζ the
+  dispersion and the redshift in channels, and γ the strength of the
+  galaxy's lines relative to the star's. That is the transfer function of
+  a Gaussian LOSVD, with the redshift as a phase ramp, as in grasp's FFT
+  route ([`methods.md`](methods.md)). The dispersion sets the modulus and
+  the redshift the phase, so the fitted cz and σ_v are uncorrelated
+  (r = 1e-8; 1978 §V, item 7). The line strength and the dispersion are
+  not: r(γ, σ_v) = 0.4.
+
+- **Preparing the spectra** (1977 §III). Channels not common to both
+  spectra, and 64 more at each end, are set to zero. The rest are divided
+  by their mean, the mean is subtracted, and a cosine bell tapers a
+  fraction f = 0.2 of the data at each end, to keep the jump between the
+  two ends, which the transform treats as periodic, from ringing into the
+  low frequencies. grasp instead removes the straight line through its
+  window's end values and tapers 16 samples, all outside the outputs
+  ([`methods.md`](methods.md)). Note that the window multiplies the galaxy
+  *after* its broadening and the template before it, so the quotient is
+  the kernel's transform only approximately. A mask does the same, more
+  strongly (below).
+
+- **The band** (1977 eqs. 6–7; 1978 §IV). χ² is summed over
+  k_L ≤ k ≤ k_H, weighted by the quotient's errors. Below k_L = 2/f = 10
+  lie the differences between the two continua and the bell's own
+  transform. In 1977, k_H is the first k at which `Σ_{l=k+1}^{k+5} Q/ΔQ`
+  falls below 10, where the noise takes over. In 1978 it is fixed for each
+  galaxy "to ensure uniformity" (80 for M87, 40 for NGC 3379), and both
+  values fall where the Gaussian's transfer function is about 0.05. For
+  M32 the 1977 fit used a fifth of the 512 frequencies, so its spectrum
+  was "very much overresolved".
+
+- **Noise in Fourier space** (1977 eqs. 3–5). For photon counts, each
+  Fourier coefficient has a variance equal to the total number of counts,
+  the same at every k. The window's effect on it follows (eq. 4), and the
+  fractional errors of G̃ and S̃ add in quadrature in the quotient, to
+  first order (eq. 5). Covariances between frequencies are not considered.
+  The fits gave χ²/ν of 3 to 10, which the authors attribute to
+  differences between the galaxy and template spectra, and perhaps to
+  velocity distributions that are not Gaussian.
+
+- **Tests** (1977 §IV; 1978 §V). Stars broadened by Gaussians of known σ,
+  from 60 to 600 km/s, are recovered about 5% low (1977 Fig. 3).
+  Different spectral regions, templates and bands of frequency agree.
+  Noise added to the galaxy changes σ_v little down to about 10⁵ counts
+  (1978 Fig. 7). Noise in the template matters more, because the quotient
+  divides by S̃, which approaches zero at some k: the method failed with
+  5 × 10⁵ counts or fewer in the template, and the authors ask for at
+  least 10⁶. A noisy, featureless continuum up to ten times the galaxy's,
+  added to it, left cz, γ and σ_v unchanged.
+
+- **Sky subtraction** (1978 eq. 9). Sky left in the galaxy's spectrum, or
+  subtracted in excess, changes σ_v by
+
+  ```text
+  Δσ_v / σ_v ≈ (3/2) (ΔN_s / N_s) (N_s / N_G),
+  ```
+
+  where ΔN_s/N_s is the subtraction's error relative to the sky (positive
+  when sky is left in) and N_s/N_G the sky's strength relative to the
+  galaxy's. The relation was found empirically, by adding sky to an M87
+  spectrum. An error of 20% moved σ_v by 70 km/s, "either way, depending on
+  the sign of the error" ([`usage.md`](usage.md), A galaxy through a
+  spectrograph).
+
+- **The method in a Monte Carlo** (a scratch check, 2026-12-29; scripts in
+  `sandbox/fourier-quotient/`, untracked). The 1977 recipe was applied to
+  the C3K Sun (`native_sun_ngsl430`), made by grasp onto the same 1024
+  channels through a Gaussian LSF of 22 km/s, with Poisson noise in the
+  galaxy and a noise-free template of the same star (so there is no
+  template mismatch), over 400 realizations. Its scatter in σ_v is
+  compared with the Cramér-Rao bound from a fit of the same pixels with a
+  free amplitude, γ, z and a multiplicative Legendre polynomial of degree 4.
+
+  - Eq. 7 as written, with the usual covariance of a least-squares fit,
+    gives formal errors 0.96–1.28 times the actual scatter. That is two
+    errors that cancel. Eq. 7 divides |Q − B|² by the variance of the whole
+    complex value, half of which belongs to each of its real and imaginary
+    parts, so the errors are overstated by √2. Corrected for that, they
+    are 9–27% too small, because the window correlates neighboring
+    frequencies and the fit takes them as independent.
+
+  - The noise-based k_H costs information. For σ_v = 60 and 150 km/s with
+    3 × 10⁵ counts in the galaxy, the scatter is 2.5 and 1.8–1.9 times
+    the bound, and σ_v is 1.0–1.3% and 2.0–2.7% low (two sets of
+    realizations). A k_H fixed where 2πks/n = 3.5 (at the true s) brings
+    these to 1.2 times the bound and 0.1–0.3% low. With 3 × 10⁶ counts the scatter is 1.1–1.3 times the
+    bound either way.
+
+  - Three masked gaps of 31 channels each (set to the mean) raise the
+    scatter to 1.3–2.1 times the bound, and bias σ_v by up to 1.2%, about
+    its standard deviation.
+
+  - A template with 10⁶ counts widens the scatter by 9–27%, with
+    3 × 10⁵ counts in the galaxy.
+
+- **Where the information on σ lies.** For a Gaussian kernel, white noise
+  and a template whose transform has a flat modulus, the information on σ
+  at each frequency goes as u⁴ exp(−u²), with u = 2πνσ (2πks/n above).
+  It peaks at u = √2, where the transfer function is e⁻¹, and 97% of it
+  lies below u = 2.45, where the transfer function is 0.05: the 1978
+  cuts. The 1977 rule stopped at u = 1.39 for σ_v = 150 km/s and
+  3 × 10⁵ counts, below which lies 43%.
+
+- **For grasp.** grasp does not fit. A fit wholly in Fourier space would
+  need the data on a lattice in ln λ, which means rebinning them (Rix &
+  White 1992, below). With masks, or noise that varies along the spectrum,
+  it would also need the covariance between frequencies, which is dense:
+  that is the pixel-space χ² again, by Parseval's theorem (van der Marel
+  et al. 1994, below). What grasp takes from these papers is where the
+  information on a kernel's parameters lies, which says how accurate the
+  smoothing must be, and two figures for the manual: the quotient against
+  the Gaussian's transfer functions (1977 Fig. 2) and the recovery of a
+  known σ (Fig. 3); both are in `TODO.md`. The cuts of the band have
+  pixel-space counterparts, which belong to the fitting code, not to grasp
+  (the user, 2026-12-29). The cut at k_L is a low-order polynomial, marginalized over.
+  The cut at k_H is the noise's own weighting or, where the model is
+  unreliable at high frequencies, a covariance for the model's errors
+  (Czekala et al. 2015, ApJ 812, 128; not read in this project).
+
 ## Rix, H.-W. & White, S. D. M. 1992
 
 "Optimal estimates of line-of-sight velocity distributions from absorption
@@ -710,9 +848,9 @@ seems to bear on grasp's numerics beyond the entries above.
 - **van der Marel 1994** (MNRAS 270, 271): cited for pixel-space
   fitting.
 
-- **Sargent et al. 1977; Schechter & Gunn 1979; Tonry & Davis 1979:** the
-  Fourier quotient and cross-correlation methods, which already used the
-  Gaussian's analytic Fourier transform, in Fourier space.
+- **Schechter & Gunn 1979; Tonry & Davis 1979:** with Sargent et al. 1977
+  (read, above), the Fourier quotient and cross-correlation methods, which
+  already used the Gaussian's analytic Fourier transform, in Fourier space.
 
 - **Sarzi et al. 2006** (GANDALF): Gaussian emission lines added to
   stellar templates convolved with fixed stellar kinematics.

@@ -108,6 +108,24 @@
 
 ## Accuracy and speed (Phase 3)
 
+- [ ] Say what the plan's errors do to the fitted parameters, at the data's S/N.
+
+  - **Why.** `Smoother.accuracy()` bounds the smoothing's errors as fractions of a reference line's depth (`doc/accuracy.md`, An a-priori estimate). A user wants to know instead whether those errors move σ_v, z, h₃ or h₄ by an amount that matters against the parameters' own uncertainties. That depends on the noise, and on where in frequency the information on each parameter lies: an error at frequencies where the data carry no information costs nothing.
+
+  - **Where the information lies.** For a Gaussian kernel, white noise and a template whose transform has a flat modulus, the information on σ at frequency ν goes as `u⁴ exp(−u²)`, with `u = 2πνσ`. It peaks where the kernel's transfer function is e⁻¹, and 97% of it lies where the transfer function exceeds 0.05, which is where Sargent et al. (1978) cut their Fourier fits (`doc/references.md`). A real template's transform is not flat, so the actual weight at each frequency is `|∂H/∂θ|² |S̃|²` over the noise's power, which grasp can compute. This may also inform the open question on output projections.
+
+  - **What.** For a fit linearized about θ, with noise covariance C at the outputs and Jacobian `J = ∂m/∂θ` (JAX gives it through the `Smoother`), an error δm in the model shifts the parameters by
+
+    ```text
+    δθ = A δm,   A = (Jᵀ C⁻¹ J)⁻¹ Jᵀ C⁻¹.
+    ```
+
+    There are two ways to use it. First, the worst case: with every output's error at most the bound ε (in flux units, e.g. times the continuum for a normalized spectrum), `|δθ_i| ≤ ε Σ_j |A_ij|`. This is conservative, since it lets errors of either sign add. Second, the shift itself: δm measured on the user's own spectrum, as the plan's output less that of a more accurate plan (e.g. a finer working grid). Either is compared with the Cramér-Rao error, `√[(Jᵀ C⁻¹ J)⁻¹]_ii`.
+
+  - **Form.** Start as a section of `doc/accuracy.md` with a worked example on a test spectrum: σ_v's shift from the bound, and from the measured δm, against its Cramér-Rao error at a few S/N, in `notebooks/accuracy.py`. A helper (e.g. a method of the `Smoother` taking θ and the noise) only if the example shows it is needed: ask.
+
+  - **Update.** `doc/accuracy.md`, `notebooks/accuracy.py`, `doc/usage.md` (Accuracy against speed), and tests for any helper.
+
 - [ ] A warp, as a user-selectable alternative to banded sums for an LSF in λ, where it is accurate enough.
 
   - **What.** The static change of coordinate `x = ∫ dλ/σ(λ)`, built once, makes a Gaussian LSF of varying σ nearly a unit Gaussian in x, so an FFT can apply it: the first pass's band-limited spectrum is evaluated on a grid uniform in x (exactly, by the Kaiser-Bessel interpolation it already has), multiplied by the unit kernel's transfer function, and evaluated at the outputs. Any K of fixed shape applies the same way, if all its widths scale together. This is the README's "resampling onto irregular wavelength/velocity grids (for variable kernels)". Not to be confused with a traced warp (smooth's Phase 8: gradients in the LSF's shape), which stays unbuilt.
@@ -134,11 +152,21 @@
 
 - [ ] The pedagogical document the README asks the manual to become. Agree its form with the user first (TeX Live is installed, with latexmk and xelatex; pandoc is not). The pages read in the order of `doc/README.md`.
 
+- [ ] Two figures after Sargent et al. (1977) for the pedagogical document (`doc/references.md`).
+
+  - **The quotient** (their Fig. 2). A C3K spectrum broadened by σ_v through grasp, with photon noise, its transform divided by that of the unbroadened spectrum, against the Gaussian transfer functions of three σ. It shows smoothing as a product in Fourier space, the frequency at which the noise takes over, the low frequencies that the continuum and the window's ends disturb, and the band that carries the information on σ (under Accuracy and speed, above).
+
+  - **Recovery of a known σ** (their Figs. 3 and 7). σ_out/σ_in against σ_in, from many noise realizations fitted in pixel space through grasp, down to σ below a pixel and near the input's own resolution, where discrete convolutions are biased (Westfall et al. 2011 found pPXF v4.5 25% high at 0.66 pixel). The Fourier quotient on the same spectra would show the contrast: in the Monte Carlo of `doc/references.md` its scatter in σ is 1.1–2.5 times the pixel-space bound, and with the 1977 rule for k_H it is biased 1–3% low.
+
+  - **Update.** A notebook (or sections of an existing one), its figures in `doc/figures/` following `figstyle.py`, and the pedagogical document, whose form is still to be agreed.
+
 ## Open questions
 
 - [ ] **Output projections.** Point samples are values, not projections: a smoothed spectrum undersampled by its output grid aliases. An output that is the best approximation under a given reading (e.g. low-passed at the output's Nyquist frequency before sampling) is possible; is it wanted?
 
 - [ ] **DESI resolution matrices** as a PRF given per pixel (deferred in smooth; needs test data).
+
+- [ ] **A covariance for the model's errors** (Czekala et al. 2015, ApJ 812, 128; not read in this project). A fit can carry the model's expected error as a covariance, stationary with a chosen power spectrum, rather than ignore it (template mismatch at high frequencies) or refuse the model (one coarser than the kernels' Gaussian part, `sandbox/coarse-input-fiber/`). Could grasp supply that power spectrum, e.g. from the kernels' transfer functions, the input's resolution and a finer model of a similar star? The fit itself, like the polynomials that stand in for Sargent et al.'s low-frequency cut, belongs to the fitting code, not to grasp (the user, 2026-12-29). To think about; nothing to build yet.
 
 ## Not requested yet: ask before building
 
