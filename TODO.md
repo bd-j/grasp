@@ -1,5 +1,18 @@
 # TODO
 
+## Documentation
+
+- [ ] Add a 'what grasp does' and 'what grasp does not do' section
+  
+  - The latter might include things like smoothing from arbitrary wavelength dependent kernel to another arbitrary kernel
+
+  - De-convolve
+  - Do any fitting
+  - smooth the errors.
+
+- [ ] Motivation section.  Generally, we want to infer parameters of the kernel (e.g. to measure rotation, or to measure the LOSVD of the stars or gas in a galaxy).  Alternatively, we may want to account for  -- or marginalize over -- the kernel parameters to get to the parameters of interest (metallicity, logg, whatever).  Various options: fitting in Fourier space, fitting in pixel space.
+
+
 ## Kernels
 
 - [ ] Add more kernels: sinc^2, Airy disk, Lorentzian, Voigt. (Done: seeing clipped by a slit, Gaussian and Moffat, `kernels.slit_*` and `kernels.slit_moffat_*`; the projected exponential disk of a slitless source, `kernels.exponential_disk_*`; `doc/kernels.md`.)
@@ -104,6 +117,24 @@
   - **A second option.** Remove all of a velocity σ_in from σ_v, and none from G, as a user-selectable choice. That is exact for an input whose resolution is a Gaussian in velocity: it avoids the 1–2e-6 difference between a Gaussian in ln λ and one in λ (`sandbox/coarse-input-fiber/gaussian_part.py`). The cost is NaN for every σ_v < σ_in. An input whose resolution is given in Å (`sigma_lambda`) would stay with G, since removing it from σ_v is exact only to the extent that a Gaussian in λ is one in ln λ.
 
   - **Update.** `Smoother.summary` (state the split), the `Smoother` docstring, `doc/lsf_and_prf.md` (The input's own resolution; An input coarser than the kernels' Gaussian part, which now says "the instrument's G alone"), `doc/usage.md` (An input with its own resolution), and tests: the example above, exact against a native input; NaN below `σ_rem`; and unchanged results when G alone suffices.
+
+- [ ] Consider an input whose resolution is not a Gaussian.
+
+  - **Why.** An input states its resolution only as a Gaussian dispersion (`sigma_v` or `sigma_lambda`), which grasp removes from the kernels' Gaussian part in quadrature (`doc/lsf_and_prf.md`, The input's own resolution). But an empirical library has the LSF of the spectrograph that observed it, e.g. NGSL's Moffat (`tests/data/README.md`). And a template star observed through the data's own instrument carries that instrument's LSF, whatever its shape; this is the case behind the Fourier quotient (Sargent et al. 1977, `doc/references.md`), where the instrument divides out.
+
+  - **The quotient.** In Fourier space the input is `F(ν) H_in(ν)` and the output asks for `F(ν) H_t(ν)`, so the input is multiplied by
+
+    ```text
+    Q(ν) = H_t(ν) / H_in(ν),
+    ```
+
+    where F is the transform of the unsmoothed spectrum, H_in the transfer function of the input's resolution, and H_t the product of every kernel's. For a Gaussian H_in this is the present quadrature subtraction. An input that stated its resolution as `K_in ⊗ G_in`, as an `LSF` does, could still have G_in removed in quadrature, so that only K_in would be divided out.
+
+  - **Deconvolution.** Wherever Q exceeds 1 the quotient deconvolves: it restores frequencies that the input's resolution damped, and amplifies by the same factor any departure of the input from its stated resolution, its rounding (float32 storage) and, for an observed template, its noise. In `doc/lsf_and_prf.md` (Deconvolution by hand) a gain of 3e6 left errors of 5e-6 at best, on a model that was exactly a Gaussian-smoothed spectrum. Q is unbounded unless H_t falls at least as fast as H_in and vanishes wherever H_in does (the zeros of a top-hat's sinc, or above the band limit of a diffraction kernel). Q ≤ 1 at every ν is safe. It holds when H_in is a factor of H_t, as for the template above, where Q is the product of the other factors; for a Gaussian H_in it is the present condition σ_t ≥ σ_in. A Q that is bounded but exceeds 1 is the doubtful middle. For example, a Lorentzian input of half-width γ under a Gaussian H_t of dispersion σ gives `Q = exp(2πγ|ν| − 2π²σ²ν²)`, whose maximum is `exp(γ²/2σ²)` (1.65 at γ = σ), and whose kink at ν = 0 gives the kernel negative wings, `−γ/(πt²)`, with the Lorentzian's reach problem (under Kernels, above). Strictness first: the plan would report Q's maximum and refuse one above 1 by more than a tolerance.
+
+  - **Kernels that vary with λ.** The quotient is exact only for convolutions, with both kernels constant in the transform's coordinate. In the velocity route that means an input's resolution constant in velocity, of any shape (a library of constant R); Q would then multiply into the product at each call. In the λ route there is no single quotient. The banded sums already invert a local transfer function around each output (`grasp.direct`), and remove σ_in that way, through σ_eff(λ); they could invert a local `H_t(ν; λ)/H_in(ν; λ)` instead. That is approximate where either kernel changes over its own reach, by an amount to be measured, as for the warp (under Accuracy and speed, below). Redshift adds a constraint: the input's kernel is stretched by (1 + z) into the observed frame, so the weights stay static only if that does not depend on z, i.e. if the kernel is constant in velocity, as for σ_in now. The template is a case in point: its LSF, redshifted, matches the data's at the same observed λ only at z = 0 or for an LSF constant in velocity. Otherwise even there Q is the other kernels' product only approximately, and it may exceed 1.
+
+  - **Update.** `grasp.sampling` (an input's resolution as a kernel), `grasp.smoother` and `grasp.direct` (the quotient, its maximum, `summary()`), `doc/lsf_and_prf.md` (The input's own resolution; An input coarser than the kernels' Gaussian part, which says the input's resolution "can be removed only from a Gaussian"), `doc/usage.md`, and tests: an input smoothed by a known non-Gaussian kernel and then by the rest, against a native input smoothed once by all of them; Q's maximum; and refusal of an unbounded Q.
 
 
 ## Accuracy and speed (Phase 3)
