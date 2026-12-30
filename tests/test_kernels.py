@@ -30,6 +30,9 @@ for eps in (0.0, 0.6, 1.0):
 # infinite support, but the mass beyond 6ζ is ~1e-17
 KERNELS["macroturbulence"] = (lambda t: kernels.macroturbulence_profile(t, 3.0),
                               lambda nu: kernels.macroturbulence_transfer(nu, 3.0), 18.0)
+# infinite support, but the light beyond 36h is 1.1e-15 (doc/kernels.md)
+KERNELS["exponential_disk"] = (lambda t: kernels.exponential_disk_profile(t, 2.0),
+                               lambda nu: kernels.exponential_disk_transfer(nu, 2.0), 80.0)
 
 
 def cosine_transform(profile, nu, support):
@@ -253,6 +256,9 @@ def test_transfer_gradients(width):
     check_grads(lambda v: kernels.rotation_transfer(nu, v, 0.6), (width,), order=2)
     check_grads(lambda e: kernels.rotation_transfer(nu, width, e), (0.6,), order=2)
     check_grads(lambda z: kernels.macroturbulence_transfer(nu, z), (width,), order=2)
+    check_grads(lambda h: kernels.exponential_disk_transfer(nu, h), (width,), order=2)
+    check_grads(lambda h: kernels.exponential_disk_profile(jnp.linspace(0.0, 5.0, 11), h),
+                (width,), order=2)
 
 
 def test_zero_width_gradients():
@@ -260,7 +266,7 @@ def test_zero_width_gradients():
     nu = jnp.asarray(NU)
     for f in (kernels.gaussian_transfer, kernels.tophat_transfer,
               lambda n, w: kernels.rotation_transfer(n, w, 0.6),
-              kernels.macroturbulence_transfer):
+              kernels.macroturbulence_transfer, kernels.exponential_disk_transfer):
         assert np.allclose(f(nu, 0.0), 1.0)
         g = jax.jacfwd(lambda w: f(nu, w))(0.0)
         assert np.all(np.isfinite(g)) and np.allclose(g, 0.0)
@@ -644,6 +650,54 @@ def test_slit_moffat_broadcasts():
     assert H.shape == (3, NU.size)
     assert np.allclose(H[1], kernels.slit_moffat_transfer(jnp.asarray(NU), 0.6, 2.5, 1.0, 0.2),
                        rtol=0, atol=1e-15)
+
+
+def test_exponential_disk_profile():
+    """The disk's profile is ``|t| K₁(|t|/h)/(πh²)``, the 2D disk summed along a line.
+
+    The JAX profile, by the trapezoid rule in τ with ``w = exp((π/2) sinh τ)``,
+    against SciPy's K₁ from t = 0 (where the form with K₁ is 0/0) through
+    t = 10⁻¹⁰ h to 60h: measured 1.7e-16 of the peak, ``1/(πh)``. And the
+    disk ``exp(−r/h)/(2πh²)`` integrated along lines by adaptive quadrature,
+    against the profile: to 2.2e-16 of itself.
+    """
+    from scipy.special import k1
+
+    h = 2.0
+    t = np.concatenate([[0.0], np.logspace(-10, 0, 21) * h, np.linspace(0.5, 60, 300) * h])
+    x = np.abs(t) / h
+    expected = np.where(x > 0, x * k1(np.maximum(x, 1e-300)), 1.0) / (np.pi * h)
+    K = np.asarray(kernels.exponential_disk_profile(jnp.asarray(t), h))
+    assert np.max(np.abs(K - expected)) * np.pi * h < 1e-15
+    disk = lambda y, ti: np.exp(-np.hypot(ti, y) / h) / (2 * np.pi * h**2)
+    for ti in (0.0, 0.3, 2.0, 9.0):
+        summed = 2 * quad(disk, 0, np.inf, args=(ti,), epsabs=0, epsrel=1e-13)[0]
+        assert summed == pytest.approx(float(kernels.exponential_disk_profile(jnp.asarray(ti), h)),
+                                       rel=1e-14)
+
+
+def test_exponential_disk_inclined():
+    """An elliptical disk, its axes at an angle to the dispersion, projects to the profile of scale √(a² cos²φ + b² sin²φ).
+
+    A disk ``exp(−√((u/a)² + (v/b)²)) / (2πab)``, with u along its major axis
+    at an angle φ to the dispersion, summed perpendicular to the dispersion
+    by adaptive quadrature, against `exponential_disk_profile` of that
+    scale: measured to 2.2e-16 of itself (the projection-slice theorem;
+    doc/kernels.md).
+    """
+    a, b, phi = 3.0, 1.2, 0.6
+    h = np.sqrt(a**2 * np.cos(phi)**2 + b**2 * np.sin(phi)**2)
+
+    def surface(y, x):
+        u = x * np.cos(phi) - y * np.sin(phi)
+        v = x * np.sin(phi) + y * np.cos(phi)
+        return np.exp(-np.sqrt((u / a)**2 + (v / b)**2)) / (2 * np.pi * a * b)
+
+    for x in (0.0, 0.7, 2.5, 8.0):
+        summed = quad(surface, -200, 200, args=(x,), epsabs=0, epsrel=1e-13, limit=2000,
+                      points=[0.0])[0]
+        assert summed == pytest.approx(float(kernels.exponential_disk_profile(jnp.asarray(x), h)),
+                                       rel=1e-14)
 
 
 def test_moffat_profile():

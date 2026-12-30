@@ -288,6 +288,44 @@ kernel is asymmetric when the source is off center, so it is given in λ, as
 here; an LSF in velocity (`sigma_v=`) takes only symmetric kernels, so there a
 centered source (`s = 0`) is the only choice.
 
+## An extended source without a slit
+
+Without a slit, each part of an extended source is dispersed from its own
+position, so its spectrum is smoothed by its image, summed perpendicular to
+the dispersion, as well as by the PSF ([`kernels.md`](kernels.md), Projected
+exponential disk). A galaxy at z = 1 whose disk has a scale length of 0.2″
+along the dispersion, through a grism of 46 Å per pixel of 0.13″, with a PSF
+of σ = 0.06″, against a point source:
+
+```python
+per_arcsec = 46.0 / 0.13                  # Å per arcsec along the dispersion
+h = 0.2 * per_arcsec                      # the disk's scale length along the dispersion, Å
+psf = 0.06 * per_arcsec                   # the PSF's dispersion, Å
+disk = LSF(sigma_lambda=psf,
+           transfer=lambda nu, lam: kernels.exponential_disk_transfer(nu, h),
+           reach=lambda lam: np.full(np.shape(lam), 36 * h))     # the light beyond: 1.1e-15
+grism = Pixels(np.arange(11000.0, 16500.0, 46.0))
+library = Samples(model["wave"], sigma_v=sigma_from_R(15_000))
+flux = jnp.asarray(model["flux"])
+flux_disk = Smoother(library, grism, lsf=disk, bounds=dict(z=(1.0, 1.0)))(flux, z=1.0)
+flux_point = Smoother(library, grism, lsf=LSF(sigma_lambda=psf),
+                      bounds=dict(z=(1.0, 1.0)))(flux, z=1.0)
+roughness = lambda f: np.std(np.diff(np.asarray(f) / np.mean(f)))
+assert roughness(flux_disk) < roughness(flux_point)
+```
+
+The disk's own FWHM, 2.514 h = 178 Å, is 3.6 times the PSF's 50 Å, so the
+galaxy's spectrum is much smoother than a point source's: its scatter from
+pixel to pixel is 0.8% against 2.1%. The disk's wings fall slowly, so its
+reach is 36 h, beyond which they hold 1.1e-15 of the light; a reach of 10 h
+costs less and leaves out 1.2e-4. The scale length is the disk's along the
+dispersion: for a disk with scale lengths `h_maj` and `h_min` along its axes,
+its major axis at an angle φ to the dispersion, it is
+`√(h_maj² cos²φ + h_min² sin²φ)`, and an exponential disk's half-light radius
+on the sky is 1.678 times its scale length. The PSF is the Gaussian G; a
+diffraction-limited PSF's width grows as λ, and can be given as a function of
+`lam`.
+
 ## Gradients, compilation and batches
 
 A call is compiled once, the first time, and is differentiable in the flux and

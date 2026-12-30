@@ -2,9 +2,9 @@
 
 ## Kernels
 
-- [ ] Add more kernels: sinc^2, Airy disk, Lorentzian, Voigt, projected exponential disk. (Seeing clipped by a slit, Gaussian and Moffat, is done: `kernels.slit_*`, `kernels.slit_moffat_*`, `doc/kernels.md`.)
+- [ ] Add more kernels: sinc^2, Airy disk, Lorentzian, Voigt. (Done: seeing clipped by a slit, Gaussian and Moffat, `kernels.slit_*` and `kernels.slit_moffat_*`; the projected exponential disk of a slitless source, `kernels.exponential_disk_*`; `doc/kernels.md`.)
 
-  - **Why.** grasp's instrumental kernels cover fibers, bare and masked, and measured shapes given as tables. Missing are the two cases that set the LSF of most other spectrographs: a slit that a point source underfills, and no slit at all, where the source's own image on the detector plays the slit's role. The diffraction profiles and the Lorentzian are also standard LSF forms (Robertson 2013, 2017; `doc/references.md`). Each has a closed-form transfer function. The numbers below come from scratch checks (2026-12-29), and are to be re-measured by the tests and `notebooks/kernels.py` when the kernels are built.
+  - **Why.** Left are the diffraction profiles, which set the LSF of a slitless point source from space and of diffraction-limited spectrographs, and the Lorentzian and Voigt. All are standard LSF forms (Robertson 2013, 2017; `doc/references.md`), each with a closed-form transfer function. The numbers below come from scratch checks (2026-12-29), and are to be re-measured by the tests and `notebooks/kernels.py` when the kernels are built.
 
   - **sinc² (diffraction by a rectangular pupil).** A grating with N grooves illuminated spreads monochromatic light in order m by its interference function, which near each order is sinc² with first zeros at ±δ, `δ = λ/(mN)` (so R = mN). This is the diffraction pattern of the beam's pupil. For a uniformly illuminated rectangular grating,
 
@@ -35,20 +35,6 @@
 
   - **Voigt.** The Lorentzian convolved with a Gaussian, `H(ν) = exp(−2πγ|ν| − 2π²σ²ν²)`. In grasp this is K = the Lorentzian and G = the Gaussian, which an LSF already splits, so the input's resolution is removed from G; nothing new is needed beyond the Lorentzian. Its FWHM is close to `f_V ≈ 0.5346 f_L + √(0.2166 f_L² + f_G²)` (Olivero & Longbothum 1977), within 2.3e-4 of the exact FWHM for f_L/f_G from 0.2 to 3 (against `scipy.special.voigt_profile`). The profile, where needed, is the real part of the Faddeeva function, so `wofz` in JAX.
 
-  - **Projected exponential disk (slitless, extended source).** With no slit, each part of an extended source is dispersed from its own position. So the LSF is the source's surface brightness summed perpendicular to the dispersion, projected into λ (plate scale times dispersion), and convolved with the PSF. By the projection-slice theorem, its transfer function is the 2D transform of the image taken along the dispersion direction. For an exponential disk of scale length h,
-
-    ```text
-    K(t) = |t| K₁(|t|/h) / (π h²),      H(ν) = (1 + (2πhν)²)^(−3/2),
-    ```
-
-    where K₁ is the modified Bessel function of the second kind. K has unit area and a FWHM of 2.514 h. H matches a numerical transform to 2.5e-9, the quadrature's accuracy, and falls as ν⁻³. The wings beyond 35 h hold 3e-15 of the light, which sets the reach. JAX has no K₁, but grasp needs only H, which is elementary. For an elliptical source with scale lengths a and b along its axes, at an angle φ between its major axis and the dispersion, `h = √(a² cos²φ + b² sin²φ)`; this holds for any elliptical profile.
-
-    - **Other sources.** A Gaussian source gives a Gaussian, which grasp has. A Sérsic profile of other index has no closed form. The source's direct image, summed perpendicular to the dispersion, is a table, which is how grism pipelines do it (CESS, arXiv:2401.04171; Euclid's SIR, arXiv:2503.15307). CESS finds that the size matters more than the Sérsic index.
-
-    - **Two coordinates.** Under a grism of constant Å per pixel the source's kernel is constant in Å, but the PSF is constant in velocity. So the whole slitless LSF is an LSF in λ, with K(λ) = the source ⊗ the PSF.
-
-    - **Caveat.** The LSF is a convolution of the spectrum only if the spectrum is the same everywhere in the source. Line emission distributed differently from the continuum, or color gradients, need a kernel each, so smooth those components separately. Each roll angle has its own φ, and so its own kernel.
-
   - **Reach of the diffraction kernels, the Lorentzian and the Voigt.** Their wings fall as t⁻². So their variance is infinite (the Lorentzian has no mean either, only a symmetric principal value), and any finite reach R leaves out a fraction of the light:
 
     ```text
@@ -65,7 +51,7 @@
 
     So the reach must be set by a tolerance on the light left out, and there is a choice of what to do with that light. One possibility is to drop it, so that the kernel's area is 1 − ε. That is what an extraction aperture does to the far wings, and it can be corrected as an aperture correction is. Another is to truncate the profile at the reach and renormalize it, as for the Moffat. Flux is then conserved, but H is no longer zero above 1/δ (the truncation convolves H with a sinc), so the band limit holds only to about ε. Measured LSFs are tables of finite extent anyway, so in practice the far wings may be better given as a measured table than as the ideal pattern. To decide after measuring both options on the test spectra.
 
-  - **Update.** `grasp.kernels` (profiles, transfer functions, `__all__`), `doc/kernels.md` (a section for each kernel; the slitless case; the reach), `notebooks/kernels.py` (the at-a-glance figures), `doc/references.md` (Olivero & Longbothum 1977; O'Neill 1956 if the annular pupil is added), and tests. The tests should check each H against a numerical transform of its profile, unit area, and gradients against finite differences. They should also check the limits: the Voigt tends to the Lorentzian and to the Gaussian.
+  - **Update.** `grasp.kernels` (profiles, transfer functions, `__all__`), `doc/kernels.md` (a section for each kernel; the reach), `notebooks/kernels.py` (the at-a-glance figures), `doc/references.md` (Olivero & Longbothum 1977; O'Neill 1956 if the annular pupil is added), and tests. The tests should check each H against a numerical transform of its profile, unit area, and gradients against finite differences. They should also check the limits: the Voigt tends to the Lorentzian and to the Gaussian.
 
 - [ ] Add ability to fit instrumental kernel parameters: seeing, off-center, etc.
 
@@ -73,7 +59,7 @@
 
     - the seeing (its σ, or its FWHM and β), and the source's offset in the slit (`kernels.slit_transfer`, `slit_moffat_transfer`);
 
-    - a slitless source's scale length and orientation (the projected exponential disk, above);
+    - a slitless source's scale length along the dispersion, from its size and orientation (`kernels.exponential_disk_transfer`);
 
     - a scale factor on a nominal width σ(λ), e.g. NIRSpec's R(λ), which is too low for a source that underfills the shutter (`tests/data/README.md`);
 

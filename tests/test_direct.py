@@ -289,6 +289,7 @@ def tone_kernels(fwhm):
     zeta = fwhm / unit_fwhm(lambda t: float(kernels.macroturbulence_profile(t, 1.0)), 5.0)
     circle = fwhm / np.sqrt(3)
     fiber = fwhm / kernels.FIBER_FWHM_OVER_RADIUS
+    disk = fwhm / unit_fwhm(lambda t: float(kernels.exponential_disk_profile(t, 1.0)), 5.0)
     slit = (0.6 * fwhm / SIGMA_TO_FWHM, fwhm / 2, fwhm / 4)       # σ, a and s
     slit_moffat = (0.6 * fwhm, 2.5, fwhm / 2, fwhm / 4)           # FWHM, β, a and s
     out = [
@@ -308,6 +309,8 @@ def tone_kernels(fwhm):
          lambda t: kernels.slit_profile(t, *slit)),
         ("Moffat slit, off center", lambda nu: kernels.slit_moffat_transfer(nu, *slit_moffat),
          fwhm / 2, lambda t: kernels.slit_moffat_profile(t, *slit_moffat)),
+        ("exponential disk", lambda nu: kernels.exponential_disk_transfer(nu, disk), 36 * disk,
+         lambda t: kernels.exponential_disk_profile(t, disk)),
     ]
     for name, profile, half, dt in [
             ("generalized gaussian", lambda t: kernels.generalized_gaussian_profile(t, fwhm, 2.4174),

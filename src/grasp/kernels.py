@@ -28,12 +28,19 @@ __all__ = ["gaussian_profile", "gaussian_transfer", "tophat_profile", "tophat_tr
            "projected_circle_transfer", "fiber_transfer", "masked_fiber_profile",
            "masked_fiber_transfer", "slit_profile", "slit_transfer", "slit_mean",
            "slit_moffat_profile", "slit_moffat_transfer", "slit_moffat_mean",
+           "exponential_disk_profile", "exponential_disk_transfer",
            "generalized_gaussian_profile", "moffat_profile",
            "sampled_transfer",
            "FIBER_SIGMA_OVER_RADIUS", "FIBER_FWHM_OVER_RADIUS"]
 
 # trapezoid nodes for Bessel's integral in `_j1`
 _THETA = 2 * np.pi * np.arange(64) / 64
+
+# nodes and weights of ∫₀^∞ f(w) dw by the trapezoid rule in τ, w = exp((π/2) sinh τ),
+# for `exponential_disk_profile`: step 0.05 over |τ| ≤ 4 (161 nodes)
+_DISK_TAU = np.linspace(-4.0, 4.0, 161)
+_DISK_W = np.exp(0.5 * np.pi * np.sinh(_DISK_TAU))
+_DISK_C = 0.05 * _DISK_W * 0.5 * np.pi * np.cosh(_DISK_TAU)
 
 
 def gaussian_profile(t, sigma):
@@ -730,6 +737,61 @@ def slit_moffat_mean(fwhm, beta, half_width, offset=0.0, n_nodes=128):
     """
     t, c, _ = _slit_moffat_points(fwhm, beta, half_width, offset, n_nodes)
     return jnp.sum(c * t, axis=-1)
+
+
+def exponential_disk_profile(t, h):
+    """An exponential disk's surface brightness summed along a line: a slitless source's kernel, of unit area.
+
+    Without a slit, each part of an extended source is dispersed from its
+    own position, so a spectrum is smoothed by the source's image summed
+    perpendicular to the dispersion (doc/kernels.md). For a disk
+    ``exp(−r/h) / (2πh²)`` of scale length h,
+
+        K(t) = (1/(πh)) ∫₀^∞ exp(−√((t/h)² + w²)) dw = |t| K₁(|t|/h) / (πh²),
+
+    where K₁ is the modified Bessel function of the second kind, which JAX
+    lacks. The integral is taken by the trapezoid rule in τ, with
+    ``w = exp((π/2) sinh τ)``, on 161 nodes. It matches the profile from
+    SciPy's K₁ at every t to about 4e-15 of the peak, ``K(0) = 1/(πh)``
+    (tested), and it is differentiable in h and finite at t = 0, where the
+    form with K₁ is 0/0.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    h : float
+        Scale length of the disk along the dispersion direction, in the
+        units of ``t``; positive.
+
+    Returns
+    -------
+    K : array
+    """
+    x = jnp.asarray(t / h)[..., None]
+    return jnp.sum(_DISK_C * jnp.exp(-jnp.sqrt(x**2 + _DISK_W**2)), axis=-1) / (jnp.pi * h)
+
+
+def exponential_disk_transfer(nu, h):
+    """Fourier transform of `exponential_disk_profile`: ``(1 + (2πhν)²)^(−3/2)``.
+
+    The disk's 2D transform is ``(1 + (2πhk)²)^(−3/2)``, and summing it along
+    a line keeps the slice of that transform along the perpendicular
+    direction (the projection-slice theorem).
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of ``t``.
+    h : float
+        Scale length of the disk along the dispersion direction; zero gives
+        ``H = 1``.
+
+    Returns
+    -------
+    H : array
+    """
+    return (1 + (2 * jnp.pi * h * nu)**2)**-1.5
 
 
 def generalized_gaussian_profile(t, fwhm, beta):
