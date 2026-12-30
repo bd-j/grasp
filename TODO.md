@@ -15,28 +15,7 @@
 
 ## Kernels
 
-- [ ] Add more kernels: sinc^2, Airy disk, Lorentzian, Voigt. (Done: seeing clipped by a slit, Gaussian and Moffat, `kernels.slit_*` and `kernels.slit_moffat_*`; the projected exponential disk of a slitless source, `kernels.exponential_disk_*`; `doc/kernels.md`.)
-
-  - **Why.** Left are the diffraction profiles, which set the LSF of a slitless point source from space and of diffraction-limited spectrographs, and the Lorentzian and Voigt. All are standard LSF forms (Robertson 2013, 2017; `doc/references.md`), each with a closed-form transfer function. The numbers below come from scratch checks (2026-12-29), and are to be re-measured by the tests and `notebooks/kernels.py` when the kernels are built.
-
-  - **sinc² (diffraction by a rectangular pupil).** A grating with N grooves illuminated spreads monochromatic light in order m by its interference function, which near each order is sinc² with first zeros at ±δ, `δ = λ/(mN)` (so R = mN). This is the diffraction pattern of the beam's pupil. For a uniformly illuminated rectangular grating,
-
-    ```text
-    K(t) = sinc²(t/δ) / δ,      H(ν) = max(0, 1 − |ν|δ),
-    ```
-
-    where `sinc(x) = sin(πx)/(πx)`. The FWHM is 0.8859 δ, and the inverse transform of the triangle matches sinc² to 2e-16. H is zero above ν = 1/δ, so K is band-limited, a first among grasp's analytic kernels (Robertson 2017: Nyquist-sampled at 1.77 pixels per FWHM). The FFT therefore applies it exactly, with no ringing, even without G.
-
-  - **Airy disk, projected (diffraction by a circular pupil).** A collimated beam is usually round, so the pupil is a disk rather than a rectangle. (Its footprint on the grating is an ellipse, which changes only δ: `δ = λ/(mN)` with N the grooves across the footprint along the dispersion.) The Airy pattern, summed perpendicular to the dispersion, is
-
-    ```text
-    K(t) = δ H₁(2πt/δ) / (π² t²),   K(0) = 8/(3πδ),
-    H(ν) = (2/π) [arccos q − q √(1 − q²)]   for q = |ν|δ ≤ 1, and 0 beyond,
-    ```
-
-    where H₁ is the Struve function of order 1. H is the circular pupil's modulation transfer function along one axis (the projection-slice theorem), again band-limited. The FWHM is 1.0017 δ, and the Struve form matches the inverse transform of H to 7e-11. JAX has no Struve function, but grasp needs only H; the profile, for the reference and the notebook, is SciPy's `struve`. An annular pupil (a central obstruction) also has a closed-form transfer function (O'Neill 1956; not checked). Spiders and segments do not, so a real telescope's PSF, summed perpendicular to the dispersion (e.g. from STPSF), is a table.
-
-    - **Where the diffraction kernels matter.** Behind a seeing-limited slit, diffraction is negligible: an echelle's diffraction limit, R = mN, is several 10⁵. It sets the LSF of slitless spectra of point sources from space, and of diffraction-limited spectrographs. For a grism near a pupil, the grating's diffraction and the telescope's PSF are the same thing. With a constant Å per pixel, δ in Å grows as λ, so R is constant and K is constant in velocity: it joins the FFT's product.
+- [ ] **Lorentzian and Voigt.** The next kernels. Built so far after the port, as models to follow: seeing clipped by a slit (`kernels.slit_*`, `kernels.slit_moffat_*`), the projected exponential disk (`kernels.exponential_disk_*`), and the diffraction kernels (`kernels.sinc2_*`, `kernels.projected_airy_*`), each with its tests, its section of `doc/kernels.md`, and its part of `notebooks/kernels.py`. The Lorentzian's wings fall as `t⁻²`, as the diffraction kernels' do, and its reach follows the same rule (the user, 2026-12-29): H is applied whole, and the reach only sets how much of the input each output reads (`doc/kernels.md`, The reach of the diffraction kernels; `sandbox/diffraction-reach/`).
 
   - **Lorentzian.**
 
@@ -44,27 +23,11 @@
     K(t) = (γ/π) / (t² + γ²),      H(ν) = exp(−2πγ|ν|),
     ```
 
-    where γ is the half-width at half maximum (FWHM 2γ). The transform matches a numerical one to 7.5e-11. As an instrument, it is a Fabry-Pérot's transmission near each order, in the limit of high finesse. It may also serve for the scattered-light wings of gratings and optics (not checked against a measured LSF). H has a kink at ν = 0, which is the t⁻² wings (see Reach, below).
+    where γ is the half-width at half maximum (FWHM 2γ). The transform matches a numerical one to 7.5e-11. As an instrument, it is a Fabry-Pérot's transmission near each order, in the limit of high finesse. It may also serve for the scattered-light wings of gratings and optics (not checked against a measured LSF). H has a kink at ν = 0, which is the t⁻² wings, so its tests need the diffraction kernels' two changes: the profile against the inverse transform of H rather than H against a transform of the profile over a finite support, and a finite, nonzero gradient at zero width, `dH/dγ = −2π|ν|` (`tests/test_kernels.py`, `test_diffraction_profile_is_inverse_transform`, `test_diffraction_zero_width_gradients`). Unlike theirs, H is not band-limited: it falls as `exp(−2πγ|ν|)`, so the inverse transform needs a cut-off, and a bare Lorentzian narrower than a few grid steps is not applied exactly by the FFT (check, as `doc/kernels.md` does for the other kernels, whether it rings). The light beyond a reach R is `2γ/(πR)`, 0.318 divided by R/FWHM, about three times the diffraction kernels'.
 
   - **Voigt.** The Lorentzian convolved with a Gaussian, `H(ν) = exp(−2πγ|ν| − 2π²σ²ν²)`. In grasp this is K = the Lorentzian and G = the Gaussian, which an LSF already splits, so the input's resolution is removed from G; nothing new is needed beyond the Lorentzian. Its FWHM is close to `f_V ≈ 0.5346 f_L + √(0.2166 f_L² + f_G²)` (Olivero & Longbothum 1977), within 2.3e-4 of the exact FWHM for f_L/f_G from 0.2 to 3 (against `scipy.special.voigt_profile`). The profile, where needed, is the real part of the Faddeeva function, so `wofz` in JAX.
 
-  - **Reach of the diffraction kernels, the Lorentzian and the Voigt.** Their wings fall as t⁻². So their variance is infinite (the Lorentzian has no mean either, only a symmetric principal value), and any finite reach R leaves out a fraction of the light:
-
-    ```text
-    sinc²            1/(π² R/δ) = 0.114 / (R/FWHM)
-    projected Airy   4/(π³ R/δ) = 0.129 / (R/FWHM)
-    Lorentzian       2γ/(π R)   = 0.318 / (R/FWHM)
-    ```
-
-    The sinc² and Lorentzian rows match quadrature; the Airy row is from its asymptotic wings, `K → 2δ/(π³t²)`. To leave out only 1e-3 of the light takes a reach of 114, 129 or 318 FWHM, and 1e-6 a reach of 10⁵ FWHM or more. A Gaussian G does not help: K ⊗ G has the same wings. So grasp's reach rules (8σ for the Gaussian, the support for the other kernels) do not apply. The reach enters in two places:
-
-    - **The FFT route** applies H whole, but to a window of the outputs ± the reach (D8). Light from beyond the window is missed, and the wings of features near one end of the window wrap around to the other. Both errors are of the order of the light beyond the reach, times the amplitude of the residual (the straight line through the window's ends is removed first and restored exactly). A wider window costs little (about 20 ns per input sample, `doc/benchmarks.md`), but the input must cover it: at R = 1000, a reach that leaves out 1e-4 of a sinc²'s light is 1100 FWHM, 3.4×10⁵ km/s, more than a factor of 3 in λ on each side.
-
-    - **The banded route** sums each output over the nodes within the reach, at a cost proportional to the reach, and drops the rest outright.
-
-    So the reach must be set by a tolerance on the light left out, and there is a choice of what to do with that light. One possibility is to drop it, so that the kernel's area is 1 − ε. That is what an extraction aperture does to the far wings, and it can be corrected as an aperture correction is. Another is to truncate the profile at the reach and renormalize it, as for the Moffat. Flux is then conserved, but H is no longer zero above 1/δ (the truncation convolves H with a sinc), so the band limit holds only to about ε. Measured LSFs are tables of finite extent anyway, so in practice the far wings may be better given as a measured table than as the ideal pattern. To decide after measuring both options on the test spectra.
-
-  - **Update.** `grasp.kernels` (profiles, transfer functions, `__all__`), `doc/kernels.md` (a section for each kernel; the reach), `notebooks/kernels.py` (the at-a-glance figures), `doc/references.md` (Olivero & Longbothum 1977; O'Neill 1956 if the annular pupil is added), and tests. The tests should check each H against a numerical transform of its profile, unit area, and gradients against finite differences. They should also check the limits: the Voigt tends to the Lorentzian and to the Gaussian.
+  - **Update.** `grasp.kernels`, `doc/kernels.md` (its own section; The reach of the diffraction kernels, which names the Lorentzian; "Which kernels are band-limited"; and At a glance, whose `kernels.png` has room in its fourth row), `notebooks/kernels.py`, `doc/references.md` (Olivero & Longbothum 1977), and tests, including the limits: the Voigt tends to the Lorentzian and to the Gaussian.
 
 - [ ] Add ability to fit instrumental kernel parameters: seeing, off-center, etc.
 

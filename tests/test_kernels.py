@@ -700,6 +700,100 @@ def test_exponential_disk_inclined():
                                        rel=1e-14)
 
 
+# (profile, transfer) of the diffraction kernels, as functions of (t or ν, δ)
+DIFFRACTION = {"sinc2": (kernels.sinc2_profile, kernels.sinc2_transfer),
+               "projected_airy": (kernels.projected_airy_profile, kernels.projected_airy_transfer)}
+
+
+@pytest.mark.parametrize("name", DIFFRACTION)
+def test_diffraction_profile_is_inverse_transform(name):
+    """Each diffraction profile is the inverse transform of its band-limited transfer function.
+
+    The profiles' ``t⁻²`` wings hold ``~δ/(π² R)`` of the light beyond a
+    reach R, far above the 1e-10 of `test_transfer_is_transform_of_profile`,
+    so the check runs the other way: ``K(t) = 2 ∫₀^{1/δ} H(ν) cos(2πνt) dν``,
+    over the finite band, by adaptive quadrature with a cosine weight, out to
+    t = 300 δ and across the Airy profile's switch at 8 δ. Measured: within
+    1.9e-16 (sinc²) and 7.1e-16 (Airy) of the peak. H is 1 at ν = 0 and 0
+    from ν = 1/δ up.
+    """
+    profile, transfer = DIFFRACTION[name]
+    delta = 1.7
+    t = delta * np.array([0.0, 0.05, 0.3, 0.9, 2.5, 7.9, 8.1, 13.0, 40.0, 300.0])
+    H = lambda nu: float(transfer(jnp.asarray(nu), delta))
+    inverse = np.array([2 * quad(H, 0, 1 / delta, weight="cos", wvar=2 * np.pi * ti, limit=2000,
+                                 epsabs=1e-15, epsrel=1e-13)[0] for ti in t])
+    K = np.asarray(profile(jnp.asarray(t), delta))
+    assert np.max(np.abs(K - inverse)) < 1e-14 * K[0]
+    assert np.allclose(transfer(jnp.asarray([-0.3, 0.0, 0.3]) / delta, delta)[1], 1.0, atol=1e-15)
+    assert np.all(transfer(jnp.asarray([1.0, 1.0 + 1e-9, 3.0, -2.0]) / delta, delta) == 0.0)
+
+
+def test_projected_airy_profile_struve():
+    """The JAX profile matches the Struve form, ``δ H₁(2πt/δ)/(π² t²)``, with SciPy's ``struve``.
+
+    From t = 0 (where the form is 0/0 and ``K = 8/(3πδ)``) through 10⁻⁸ δ to
+    1000 δ, on both sides of the switch from quadrature to the asymptotic
+    form at 8 δ. Measured: within 4.1e-15 of the peak.
+    """
+    from scipy.special import struve
+
+    delta = 1.7
+    t = np.concatenate([[0.0], np.logspace(-8, 0, 30), np.linspace(0.01, 1000, 100_001)]) * delta
+    tt = np.maximum(t, 1e-100)
+    expected = np.where(t > 0, delta * struve(1, 2 * np.pi * tt / delta) / (np.pi**2 * tt**2),
+                        8 / (3 * np.pi * delta))
+    K = np.asarray(kernels.projected_airy_profile(jnp.asarray(t), delta))
+    assert np.max(np.abs(K - expected)) < 1e-14 * expected[0]
+    assert np.allclose(kernels.projected_airy_profile(-jnp.asarray(t[:40]), delta), K[:40],
+                       rtol=0, atol=1e-15 * expected[0])
+
+
+@pytest.mark.parametrize("name, ratio", [("sinc2", kernels.SINC2_FWHM_OVER_DELTA),
+                                         ("projected_airy",
+                                          kernels.PROJECTED_AIRY_FWHM_OVER_DELTA)])
+def test_diffraction_fwhm(name, ratio):
+    """The FWHM constants: 0.8858929 δ (sinc²) and 1.0016623 δ (the projected Airy pattern)."""
+    from scipy.optimize import brentq
+
+    profile = lambda t: float(DIFFRACTION[name][0](jnp.asarray(t), 1.0))
+    half = brentq(lambda t: profile(t) - profile(0.0) / 2, 0.1, 0.9, xtol=1e-14)
+    assert 2 * half == pytest.approx(ratio, abs=1e-7)
+
+
+@pytest.mark.parametrize("name, slope", [("sinc2", 1.0), ("projected_airy", 4 / np.pi)])
+def test_diffraction_zero_width_gradients(name, slope):
+    """At zero width H = 1, with the finite gradient ``dH/dδ = −|ν|`` (sinc²) or ``−4|ν|/π`` (Airy).
+
+    The gradient is not zero, as for the other kernels
+    (`test_zero_width_gradients`): the kink of H at ν = 0 is the profiles'
+    ``t⁻²`` wings, whose variance is infinite.
+    """
+    transfer = DIFFRACTION[name][1]
+    nu = jnp.asarray(np.r_[-NU, NU])
+    assert np.allclose(transfer(nu, 0.0), 1.0, rtol=0, atol=0)
+    g = jax.jacfwd(lambda d: transfer(nu, d))(0.0)
+    assert np.allclose(g, -slope * np.abs(nu), rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("width", [0.3, 3.0])
+def test_diffraction_gradients(width):
+    """Autodiff matches finite differences in δ, for the transfer functions and the profiles.
+
+    The profiles are taken out to 10 δ, across the Airy profile's switch at
+    8 δ, between the zeros of sinc², with finite differences of a step in
+    proportion to δ; farther out they oscillate in δ faster than the finite
+    differences resolve.
+    """
+    nu = jnp.asarray(NU)
+    t = width * (jnp.linspace(0.0, 9.0, 10) + 0.37)
+    for profile, transfer in DIFFRACTION.values():
+        check_grads(lambda d: transfer(nu, d), (width,), order=2)
+        check_grads(lambda d: profile(t, d), (width,), order=2, eps=1e-5 * width)
+    check_grads(lambda tt: kernels.projected_airy_profile(tt, width), (t,), order=1,
+                eps=1e-5 * width)
+
+
 def test_moffat_profile():
     """The truncated Moffat has unit area and matches the independent NumPy version."""
     from analytic import moffat_profile as moffat_np

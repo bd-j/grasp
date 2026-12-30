@@ -336,6 +336,50 @@ on the sky is 1.678 times its scale length. The PSF is the Gaussian G; a
 diffraction-limited PSF's width grows as λ, and can be given as a function of
 `lam`.
 
+## A point source through a grism
+
+From space, a slitless point source's LSF is the telescope's PSF, summed
+perpendicular to the dispersion. For an unobstructed circular pupil of
+diameter D that is the projected Airy pattern, whose scale is δ = λ/D on the
+sky ([`kernels.md`](kernels.md), Diffraction). Through a grism of 46 Å per
+pixel of 0.13″, δ in Å grows as λ, so the kernel is constant in velocity
+and joins the FFT's product. A star, observed at 1.2–1.5 µm through a 2.4 m
+pupil, with the optics' and the detector's blur as a Gaussian of 100 km/s:
+
+```python
+nir = load_input("composite_R10k_nir")            # R = 10,000, 7000–25,000 Å
+per_arcsec = 46.0 / 0.13                           # Å per arcsec along the dispersion
+delta = grasp.CKMS * 206265.0 / 2.4e10 * per_arcsec    # λ/D for D = 2.4 m, km/s: 912
+fwhm = kernels.PROJECTED_AIRY_FWHM_OVER_DELTA * delta
+point = Samples(nir["wave"], sigma_v=sigma_from_R(10_000))
+grism = Pixels(np.arange(12000.0, 15000.0, 46.0))
+
+
+def airy(reach):
+    """The projected Airy pattern ⊗ the blur, read out to ``reach`` FWHM."""
+    return LSF(sigma_v=100.0, transfer=lambda nu: kernels.projected_airy_transfer(nu, delta),
+               reach=reach * fwhm)
+
+
+flux_nir = jnp.asarray(nir["flux"])
+flux_100 = Smoother(point, grism, lsf=airy(100))(flux_nir)
+flux_30 = Smoother(point, grism, lsf=airy(30))(flux_nir)
+assert np.max(np.abs(flux_30 / flux_100 - 1)) < 1e-3
+```
+
+The kernel's FWHM is 913 km/s, R = 328. Its wings fall as `t⁻²`, so no
+reach holds all of its light: beyond 100 FWHM lies 1.3e-3 of it, and beyond
+30 FWHM 4.3e-3. The plan applies the transfer function whole, and the reach
+sets only how much of the input each output reads (kernels.md, The reach of
+the diffraction kernels). Against a reach of 150 FWHM, these pixels change by
+at most 7.1e-5 of the flux at 100 FWHM, and 2.2e-4 at 30 FWHM; after a cubic
+in λ is fitted to the change and removed, by 6.4e-7 and 3.1e-6. The input
+must cover the outputs ± the reach, here a factor of 1.36 in λ on each side
+at 100 FWHM. With no blur and an input of no resolution of its own,
+`sigma_v=0.0` would do: the transfer function is zero above `1/δ`, so the
+FFT applies the kernel exactly, with no ringing. The input's resolution,
+here R = 10,000, is removed from the Gaussian, so this example needs one.
+
 ## Gradients, compilation and batches
 
 A call is compiled once, the first time, and is differentiable in the flux and

@@ -29,9 +29,11 @@ __all__ = ["gaussian_profile", "gaussian_transfer", "tophat_profile", "tophat_tr
            "masked_fiber_transfer", "slit_profile", "slit_transfer", "slit_mean",
            "slit_moffat_profile", "slit_moffat_transfer", "slit_moffat_mean",
            "exponential_disk_profile", "exponential_disk_transfer",
-           "generalized_gaussian_profile", "moffat_profile",
+           "sinc2_profile", "sinc2_transfer", "projected_airy_profile",
+           "projected_airy_transfer", "generalized_gaussian_profile", "moffat_profile",
            "sampled_transfer",
-           "FIBER_SIGMA_OVER_RADIUS", "FIBER_FWHM_OVER_RADIUS"]
+           "FIBER_SIGMA_OVER_RADIUS", "FIBER_FWHM_OVER_RADIUS", "SINC2_FWHM_OVER_DELTA",
+           "PROJECTED_AIRY_FWHM_OVER_DELTA"]
 
 # trapezoid nodes for Bessel's integral in `_j1`
 _THETA = 2 * np.pi * np.arange(64) / 64
@@ -794,6 +796,151 @@ def exponential_disk_transfer(nu, h):
     return (1 + (2 * jnp.pi * h * nu)**2)**-1.5
 
 
+def sinc2_profile(t, delta):
+    """Diffraction by a rectangular pupil, near one order of a grating: ``sinc²(t/δ)/δ``.
+
+    A grating of N grooves, illuminated uniformly over a rectangle, spreads
+    monochromatic light in order m by its interference function, which near
+    each order is ``sinc²(t/δ)``, with ``sinc(x) = sin(πx)/(πx)`` and first
+    zeros at ``±δ = ±λ/(mN)`` (doc/kernels.md). The FWHM is
+    `SINC2_FWHM_OVER_DELTA` δ. The wings fall as ``t⁻²``: the light beyond a
+    reach R on both sides is ``δ/(π² R)`` for ``R ≫ δ``.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    delta : float
+        The first zero δ, in the units of ``t``; positive.
+
+    Returns
+    -------
+    K : array
+    """
+    return jnp.sinc(t / delta)**2 / delta
+
+
+def sinc2_transfer(nu, delta):
+    """Fourier transform of `sinc2_profile`: the triangle ``max(0, 1 − |ν|δ)``.
+
+    It is zero above ``ν = 1/δ``, so the kernel is band-limited. Its kink at
+    ``ν = 0`` is the profile's ``t⁻²`` wings: at δ = 0, ``H = 1`` but
+    ``dH/dδ = −|ν|``.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of ``t``.
+    delta : float
+        The first zero δ; zero gives ``H = 1``.
+
+    Returns
+    -------
+    H : array
+    """
+    return jnp.maximum(0.0, 1 - jnp.abs(nu) * delta)
+
+
+# the projected Airy profile: Gauss-Legendre nodes in θ on [0, π/2] below
+# |t| = _AIRY_SWITCH δ, where 64 nodes give it to 2e-15 of its peak (about 2.5
+# nodes per δ of |t| are needed); the Struve function's asymptotic form beyond
+_AIRY_SWITCH = 8.0
+_AIRY_G, _AIRY_W = np.polynomial.legendre.leggauss(64)
+_AIRY_THETA = 0.25 * np.pi * (_AIRY_G + 1)
+_AIRY_C = 0.25 * np.pi * _AIRY_W * (_AIRY_THETA - np.sin(_AIRY_THETA) * np.cos(_AIRY_THETA)) \
+    * np.sin(_AIRY_THETA)
+
+
+def projected_airy_profile(t, delta):
+    """Diffraction by a circular pupil: the Airy pattern summed perpendicular to the dispersion.
+
+    For a round beam, whose footprint on the grating spans N grooves along
+    the dispersion, the Airy pattern summed along the other axis is
+
+        K(t) = δ H₁(2πt/δ) / (π² t²),   K(0) = 8/(3πδ),
+
+    with ``δ = λ/(mN)`` and H₁ the Struve function of order 1, which JAX
+    lacks (doc/kernels.md). Below ``|t| = 8δ`` it is the inverse transform
+    of `projected_airy_transfer`, written with ``q = |ν|δ = cos θ``::
+
+        K(t) = (4/(πδ)) ∫₀^{π/2} (θ − sin θ cos θ) sin θ cos(2πt cos θ/δ) dθ,
+
+    whose integrand is smooth, by Gauss-Legendre quadrature on 64 nodes.
+    Beyond, it is the Struve function's asymptotic form, ``H₁ = Y₁ +
+    (2/π)(1 + z⁻² − 3z⁻⁴ + …)``, with Y₁ from Hankel's expansion (as in
+    `_j1`). Both match SciPy's ``struve`` to about 1e-14 of the peak, at
+    every t (tested), and the profile is differentiable in t and δ. The FWHM
+    is `PROJECTED_AIRY_FWHM_OVER_DELTA` δ. The wings fall as ``2δ/(π³t²)``:
+    the light beyond a reach R on both sides is ``4δ/(π³ R)`` for ``R ≫ δ``.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    delta : float
+        The scale δ = λ/(mN), in the units of ``t``; positive. It is the
+        first zero of the circular pupil's transfer function, ``1/δ``.
+
+    Returns
+    -------
+    K : array
+    """
+    x = jnp.abs(t / delta)
+    near = x < _AIRY_SWITCH
+
+    # near: the quadrature in θ, along a new last axis
+    xn = jnp.where(near, x, 0.0)[..., None]
+    k_near = 4 / jnp.pi * jnp.sum(_AIRY_C * jnp.cos(2 * jnp.pi * xn * np.cos(_AIRY_THETA)),
+                                  axis=-1)
+
+    # far: H₁(z) = Y₁(z) + (2/π) Σ_k (−1)^(k+1) ((2k − 1)!!)² / (2k − 1) z^(−2k)
+    z = 2 * jnp.pi * jnp.where(near, _AIRY_SWITCH, x)
+    w = 1 / z
+    p, q = _hankel_pq(w)
+    chi = z - 0.75 * jnp.pi
+    y1 = jnp.sqrt(2 / (jnp.pi * z)) * (p * jnp.sin(chi) + q * jnp.cos(chi))
+    w2 = w**2
+    series = 1 + w2 * (1 + w2 * (-3 + w2 * (45 + w2 * (-1575 + w2 * 99225))))
+    k_far = 4 * (y1 + 2 / jnp.pi * series) / z**2
+    return jnp.where(near, k_near, k_far) / delta
+
+
+def projected_airy_transfer(nu, delta):
+    """Fourier transform of `projected_airy_profile`: the circular pupil's MTF along one axis.
+
+    With ``q = |ν|δ``::
+
+        H(ν) = (2/π) [arccos q − q √(1 − q²)]   for q ≤ 1, and 0 beyond,
+
+    the slice of the 2D transform of the Airy pattern (the
+    projection-slice theorem). It is zero above ``ν = 1/δ``, so the kernel
+    is band-limited. Its kink at ``ν = 0`` is the profile's ``t⁻²`` wings:
+    at δ = 0, ``H = 1`` but ``dH/dδ = −4|ν|/π``. Above ``q = 1`` both
+    branches are kept finite, so the gradients are finite everywhere.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of ``t``.
+    delta : float
+        The scale δ = λ/(mN); zero gives ``H = 1``.
+
+    Returns
+    -------
+    H : array
+    """
+    q = jnp.abs(nu) * delta
+    inside = q < 1
+    qs = jnp.where(inside, q, 0.0)
+    return jnp.where(inside, 2 / jnp.pi * (jnp.arccos(qs) - qs * jnp.sqrt(1 - qs**2)), 0.0)
+
+
+# the FWHM of `sinc2_profile` and of `projected_airy_profile`, per unit δ (the
+# kernels notebook, and tests/test_kernels.py)
+SINC2_FWHM_OVER_DELTA = 0.8858929
+PROJECTED_AIRY_FWHM_OVER_DELTA = 1.0016623
+
+
 def generalized_gaussian_profile(t, fwhm, beta):
     """Generalized Gaussian ``K ∝ exp(-|t/α|^β)``, of unit area.
 
@@ -874,14 +1021,22 @@ def _j1(u):
     us = jnp.where(small, u, 25.0)
     ul = jnp.where(small, 25.0, u)
     j_small = sum(jnp.cos(th - us * jnp.sin(th)) for th in _THETA) / len(_THETA)
-    # Hankel's expansion for order 1 (mu = 4), to the u^-7 term
-    w = 1 / ul
-    p = 1 + 0.1171875 * w**2 - 0.144195556640625 * w**4 + 0.6765925884246826 * w**6
-    q = (0.375 * w - 0.1025390625 * w**3 + 0.27757644653320312 * w**5
-         - 1.9935317337512970 * w**7)
+    p, q = _hankel_pq(1 / ul)
     chi = ul - 0.75 * jnp.pi
     j_large = jnp.sqrt(2 / (jnp.pi * ul)) * (p * jnp.cos(chi) - q * jnp.sin(chi))
     return jnp.where(small, j_small, j_large)
+
+
+def _hankel_pq(w):
+    """The series P and Q of Hankel's expansion for order 1 (μ = 4), to the ``w⁷`` term, ``w = 1/u``.
+
+    ``J₁(u) = √(2/πu) (P cos χ − Q sin χ)`` and
+    ``Y₁(u) = √(2/πu) (P sin χ + Q cos χ)``, with ``χ = u − 3π/4``.
+    """
+    p = 1 + 0.1171875 * w**2 - 0.144195556640625 * w**4 + 0.6765925884246826 * w**6
+    q = (0.375 * w - 0.1025390625 * w**3 + 0.27757644653320312 * w**5
+         - 1.9935317337512970 * w**7)
+    return p, q
 
 
 def sampled_transfer(nu, t, k, reading="linear"):

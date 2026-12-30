@@ -125,6 +125,44 @@ def test_gaussian_line_gauss_hermite(h3, h4):
     assert np.max(np.abs(out - truth)) < 1e-8
 
 
+def test_sinc2_moments():
+    """The sinc² kernel's antiderivatives, in closed form with Si and Ci, against quadrature.
+
+    ``∫ K`` and ``∫ t K`` over intervals on either side of zero and across
+    it, as `convolve` takes their differences. Measured: within 1.1e-16.
+    """
+    delta = 1.3
+    K = lambda t: np.sinc(t / delta)**2 / delta
+    for a, b in ((-7.3, -2.1), (-0.4, 0.0), (0.0, 0.25), (-1.9, 3.7), (2.0, 41.0)):
+        m0, m1 = reference._moments(np.array([a, b]), "sinc2", delta)
+        assert np.diff(m0)[0] == pytest.approx(quad(K, a, b, limit=400, epsabs=1e-16)[0],
+                                               abs=1e-15)
+        assert np.diff(m1)[0] == pytest.approx(
+            quad(lambda t: t * K(t), a, b, limit=400, epsabs=1e-16)[0], abs=1e-15)
+
+
+def test_gaussian_line_sinc2():
+    """A Gaussian line smoothed by the whole sinc², against the inverse transform of its product.
+
+    The reference integrates sinc² over ``|t| ≤ cutoff`` only, so it smooths
+    the line's residual from the unit continuum, which is zero well within
+    the cutoff (13 σ of the line from every output); the continuum maps to
+    itself. The truth is ``1 − d σ √(2π) 2∫₀^{1/δ} (1 − νδ) exp(−2π²σ²ν²)
+    cos(2πν(x − x₀)) dν``, the line's transform times the triangle,
+    inverted over the band. Measured: within 2.2e-9, the piecewise-linear
+    interpolant's own error, as for the other kernels.
+    """
+    delta = 0.8
+    x_out = X_OUT[::10]
+    out = 1 + reference.convolve(X, line_input() - 1, x_out, "sinc2", delta, cutoff=15.0)
+    s, d, x0 = LINE["sigma_line"], LINE["depth"], LINE["x0"]
+    band = lambda nu: (1 - nu * delta) * np.exp(-2 * (np.pi * s * nu)**2)
+    truth = 1 - d * s * np.sqrt(2 * np.pi) * np.array([
+        2 * quad(band, 0, 1 / delta, weight="cos", wvar=2 * np.pi * (x - x0), epsabs=1e-15)[0]
+        for x in x_out])
+    assert np.max(np.abs(out - truth)) < 1e-8
+
+
 def test_gauss_hermite_shifts_lines():
     """The series maps a straight line to itself shifted by its mean (the reference correlating, by −μ)."""
     f = 2.0 + 0.3 * X

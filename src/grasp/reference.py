@@ -29,7 +29,7 @@ variable kernels.
 
 import numpy as np
 from scipy.interpolate import CubicSpline
-from scipy.special import erf, erfc, hyp2f1, ndtr
+from scipy.special import erf, erfc, hyp2f1, ndtr, sici
 
 __all__ = ["NSIGMA", "SINC_HALF", "SINC_BETA", "bandlimited", "convolve", "cubic", "pixel_average"]
 
@@ -154,6 +154,12 @@ def convolve(x, f, x_out, kernel, width, epsilon=None, beta=None, cutoff=None, h
         + ``"gausshermite"`` - the Gauss-Hermite series with ``h3`` and ``h4``
           (`grasp.kernels.gauss_hermite_profile`); ``width`` is the dispersion
           σ of its Gaussian term; integrated out to `NSIGMA` dispersions.
+        + ``"sinc2"`` - ``sinc²(t/δ)/δ``, diffraction by a rectangular pupil
+          (`grasp.kernels.sinc2_profile`); ``width`` is δ. Its wings fall as
+          ``t⁻²``, so it is integrated over ``|t| ≤ cutoff`` only, and not
+          renormalized: about ``δ/(π² cutoff)`` of its light is left out.
+          A truth for the whole kernel smooths a residual that is zero
+          beyond the cutoff.
     width : float or ndarray of shape ``(M,)``
         Kernel width (see ``kernel``) for each output, in units of ``x``.
     epsilon : float, optional
@@ -161,8 +167,9 @@ def convolve(x, f, x_out, kernel, width, epsilon=None, beta=None, cutoff=None, h
     beta : float, optional
         Moffat power-law index, required for ``"moffat"``.
     cutoff : float, optional
-        Truncation half-width of the Moffat profile in units of ``x``,
-        required for ``"moffat"``.
+        Truncation half-width of the Moffat profile, or the half-width over
+        which ``"sinc2"`` is integrated, in units of ``x``; required for
+        both.
     h3, h4 : float, optional
         Gauss-Hermite coefficients, required for ``"gausshermite"``.
     reading : {"linear", "constant"}, optional
@@ -184,6 +191,8 @@ def convolve(x, f, x_out, kernel, width, epsilon=None, beta=None, cutoff=None, h
         raise ValueError("the rotation kernel requires `epsilon`")
     if kernel == "moffat" and (beta is None or cutoff is None):
         raise ValueError("the moffat kernel requires `beta` and `cutoff`")
+    if kernel == "sinc2" and cutoff is None:
+        raise ValueError("the sinc2 kernel requires `cutoff`")
     if kernel == "gausshermite" and (h3 is None or h4 is None):
         raise ValueError("the gausshermite kernel requires `h3` and `h4`")
     if reading not in ("linear", "constant"):
@@ -202,7 +211,7 @@ def convolve(x, f, x_out, kernel, width, epsilon=None, beta=None, cutoff=None, h
             support = width
         case "macroturbulence":
             support = NSIGMA * width / np.sqrt(2)
-        case "moffat":
+        case "moffat" | "sinc2":
             support = np.full(x_out.shape, cutoff)
         case _:
             raise ValueError(f"unknown kernel {kernel!r}")
@@ -242,7 +251,7 @@ def _moments(t, kernel, width, epsilon=None, beta=None, cutoff=None, h3=None, h4
         Offsets from the kernel center.
     kernel : str
         ``"gaussian"``, ``"tophat"``, ``"rotation"``, ``"macroturbulence"``,
-        ``"moffat"`` or ``"gausshermite"`` (see `convolve`).
+        ``"moffat"``, ``"gausshermite"`` or ``"sinc2"`` (see `convolve`).
     width : float
         Kernel width (see `convolve`).
     epsilon, beta, cutoff, h3, h4 : float or None
@@ -306,6 +315,19 @@ def _moments(t, kernel, width, epsilon=None, beta=None, cutoff=None, h3=None, h4
             m1 = -phi + h3 * (3 * cdf - (2 * u**3 + 3 * u) * phi) / np.sqrt(3) \
                 - h4 * (4 * u**4 + 4 * u**2 + 11) * phi / np.sqrt(24)
             return gamma * m0, gamma * width * m1
+        case "sinc2":
+            # sinc²(x)/δ per unit t, with x = t/δ (Si and Ci the sine and cosine integrals):
+            #   ∫ K dt = Si(2πx)/π − sin²(πx)/(π²x),  odd, 0 at x = 0;
+            #   ∫ t K dt = (δ/(2π²)) [ln|x| − Ci(2π|x|)],  even, −(δ/(2π²)) (γ + ln 2π) at x = 0
+            x = t / width
+            a = np.abs(x)
+            zero = a == 0
+            si, ci = sici(2 * np.pi * np.where(zero, 1.0, a))
+            m0 = np.where(zero, 0.0, np.sign(x) * si / np.pi
+                          - np.sin(np.pi * x)**2 / (np.pi**2 * np.where(zero, 1.0, x)))
+            m1 = np.where(zero, -(np.euler_gamma + np.log(2 * np.pi)),
+                          np.log(np.where(zero, 1.0, a)) - ci)
+            return m0, width / (2 * np.pi**2) * m1
 
 
 def pixel_average(func, edges, n_sub=1, n_gl=8):
