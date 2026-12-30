@@ -22,9 +22,16 @@ readings (cubic; pixels flat or band-limited), the band-limited output
 interpolation, the masked fiber and the description objects; the `Smoother`
 is built on them, with `summary()`. smooth's tests are ported (every
 asserted value agrees with smooth's to four digits), and new tests cover the
-readings, the objects, the a-priori bounds and the manual's examples: 567
-tests in about four minutes
+readings, the objects, the a-priori bounds and the manual's examples: 587
+tests in about five minutes
 (`~/miniforge3/envs/grasp/bin/python -m pytest`).
+
+**Kernels added after the port (2026-12-29):** seeing clipped by a slit,
+Gaussian (closed form, by the Faddeeva function; it raised the JAX floor to
+0.12) and Moffat (Gauss-Legendre quadrature in `t − s = α sinh ξ`), and the
+projected exponential disk of a slitless source, each with tests, a section
+of `doc/kernels.md` and a `doc/usage.md` example. Next among the kernels:
+the diffraction profiles (`TODO.md`, Kernels).
 
 **Phase 2 (the manual) is nearly done:** overview, glossary, sampling,
 kernels, LSF and PRF, usage, methods, accuracy, C3K and references are
@@ -55,7 +62,7 @@ per reading in every figure).
 
 - Env: `~/miniforge3/envs/grasp/bin/python` (grasp installed editable;
   astro-sedpy for the timing comparison only). Tests:
-  `python -m pytest` (567, about 4 minutes). Benchmarks: `pytest -m timing`
+  `python -m pytest` (587, about 5 minutes). Benchmarks: `pytest -m timing`
   (417 cases, about 15 minutes; run on an idle machine, never beside other
   tests or agents; results in the gitignored `tests/timing_results/`).
 
@@ -77,7 +84,17 @@ per reading in every figure).
 - Git: one branch per task; `git status` first, and stage only the files
   the task touched (`sandbox/` is the user's, untracked: leave it); commit
   messages start with `[Area]`; **ask the user before merging into `main`
-  (`--no-ff`) and before pushing** to `origin`; no pull requests.
+  (`--no-ff`) and before pushing** to `origin`; no pull requests. `git
+  merge -F` does not read the message from standard input: write it to a
+  file.
+
+- Another agent may be working in the main checkout. Then work in a git
+  worktree instead: `git worktree add -b <branch> .claude/worktrees/<branch>
+  main` (the folder is excluded in `.git/info/exclude`), and remove it once
+  merged. The editable install imports the main checkout's `src`, so in a
+  worktree run everything with `PYTHONPATH=src`, and the notebooks with the
+  worktree's `src` as an absolute path (their kernel runs from
+  `doc/notebooks`); check with `python -c "import grasp; print(grasp.__file__)"`.
 
 - The shell is zsh: an unquoted variable holding several words is one
   argument, not several.
@@ -86,9 +103,12 @@ per reading in every figure).
   minutes) needs the C3K HDF5 file and the NIRSpec FITS tables listed in
   `tests/data/README.md`; nothing planned needs it.
 
-**What is left** is in `TODO.md`. In the order recommended: the manual's
-read for consistency and its pedagogical form; then the open questions.
-Ask before building anything under "Not requested yet".
+**What is left** is in `TODO.md`. In the order recommended: the diffraction
+kernels, sinc² and the projected Airy pattern (Kernels; ready to start,
+with formulas checked, a JAX route to the Airy profile, test and figure
+notes, and the reach to decide with the user); the manual's read for
+consistency and its pedagogical form; then the open questions. Ask before
+building anything under "Not requested yet".
 
 ## 1. The core idea: one pipeline for every kernel
 
@@ -285,7 +305,9 @@ grid. It made the test truths in `tests/data`.
 
 ### D12. Dependencies
 
-Runtime: numpy, scipy, jax. Development (`environment.yml`, env `grasp`):
+Runtime: numpy, scipy, jax (0.12 or later, for `jax.scipy.special.wofz`,
+which `kernels.slit_transfer` needs; 0.10 lacks it). Development
+(`environment.yml`, env `grasp`):
 pytest, ipython, jupyterlab, nbconvert, matplotlib (notebooks only), h5py
 and astropy (`tests/data/make_test_data.py` only).
 
