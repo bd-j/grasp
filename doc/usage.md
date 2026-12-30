@@ -78,6 +78,16 @@ plan's window must hold the widest kernel and every redshift. A call outside
 them returns NaN. The LSF varies with λ, so it is applied after the FFT by
 banded sums; `summary()` says so.
 
+The model here is the stars alone. Sky left in the data by an imperfect
+subtraction lies at zero redshift and is broadened by the instrument alone,
+and a model that omits it biases σ_v. Sargent et al. (1978) found, with
+their Fourier method, `Δσ_v/σ_v ≈ (3/2)(ΔN_s/N_s)(N_s/N_G)`, where
+ΔN_s/N_s is the subtraction's error relative to the sky and N_s/N_G the
+sky's strength relative to the galaxy's: an error of 20% in a sky as bright
+as the galaxy changes σ_v by 30% ([`references.md`](references.md)). The
+measured sky is already on the data's pixels, so a fit can include a
+multiple of it without smoothing.
+
 ## A star, with rotation and macroturbulence
 
 A native stellar spectrum near Hα, broadened by rotation and radial-tangential
