@@ -150,7 +150,10 @@ lattice for a band-limited reading, and 4 times finer for the others.
 8σ for a Gaussian, `v sin i` for rotation. A plan's reach is that of the
 product of its kernels, and sets how much input beyond each output it needs.
 A plan refuses inputs that do not cover the outputs plus the reach, rather
-than returning values affected by the input's ends.
+than returning values affected by the input's ends. Kernels whose wings fall
+as `t⁻²`, such as the diffraction kernels, have no such half-width: their
+reach is the user's choice, set by a tolerance on the light beyond it
+([`kernels.md`](kernels.md), The reach of the diffraction kernels).
 
 **Taper.** The smooth roll-off to zero applied to the ends of a band-limited
 input's window, over 16 samples, before the FFT. The sinc interpolant is not

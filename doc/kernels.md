@@ -37,7 +37,8 @@ as samples. The figures, and the numbers not checked by a test, are made by
   and shape parameters (all but the Moffat's, whose normalization is
   computed with SciPy and so is static). The Gaussian, Gauss-Hermite, top-hat, rotation and
   macroturbulence transfer functions are also finite at zero width, where
-  `H = 1` and the gradient is zero.
+  `H = 1` and the gradient is zero. The diffraction kernels' are 1 there
+  too, but their gradient is not zero (Diffraction, below).
 
 - Kernels that share a coordinate combine by multiplying their transfer
   functions, so one FFT applies them all.
@@ -85,7 +86,7 @@ for its own.
 ## At a glance
 
 ![Each kernel's profile at a common FWHM against the Gaussian of that FWHM,
-in three groups](figures/kernels.png)
+in four groups](figures/kernels.png)
 
 *Every kernel in `grasp.kernels` at the same FWHM (dark), against the
 Gaussian of that FWHM (dashed). Offsets are in units of the FWHM, and
@@ -100,7 +101,9 @@ is compared with it in Seeing clipped by a slit, below). Bottom row: a
 slitless source's kernel, the projected exponential disk; and two measured
 LSF shapes with no closed-form transfer function, used as samples:
 Robertson's (2017) fit to AAOmega's LSF, and NGSL's Moffat, truncated at
-11.6 FWHM.*
+11.6 FWHM. Fourth row: the diffraction kernels, sinc² (a rectangular pupil)
+and the projected Airy pattern (a circular pupil), whose transfer functions
+are zero above a frequency.*
 
 ![The upper envelopes of the transfer functions of the physical and the
 instrumental kernels, against frequency](figures/kernels_transfer.png)
@@ -110,7 +113,9 @@ above at the same FWHM. Several oscillate, so each curve is the upper
 envelope, the largest `|H|` at or above each frequency; for the complex
 Gauss-Hermite series it is that of `|H|`. The Gaussian of the same FWHM is
 dashed in both panels. Left: the physical kernels. Right: the instrumental
-kernels. The labels at right give the asymptotic power laws.*
+kernels. The labels at right give the asymptotic power laws. The diffraction
+kernels' transfer functions fall to zero at a finite frequency, off these
+log axes; they are shown in Diffraction, below.*
 
 The envelope bounds what a working grid drops above its Nyquist frequency.
 A kernel whose transform is cut there while still large "rings": the
@@ -131,11 +136,18 @@ kinds of shape:
   broader wings than the Gaussian, and its transform falls as `ν⁻²`.
 
 - **Heavy wings:** the Moffat, whose wings fall as a power law out to its
-  truncation.
+  truncation, and the diffraction kernels, whose wings fall as `t⁻²`
+  without end. Their transforms vanish above a frequency, so they do not
+  ring, but the light in their wings sets their reach (The reach of the
+  diffraction kernels, below).
 
-**Which kernels are band-limited.** None of the kernels with a closed form
-is band-limited: no transfer function in `grasp.kernels` is zero above some
-frequency. What differs from kernel to kernel is how fast it falls:
+**Which kernels are band-limited.** Two of the kernels with a closed form
+are band-limited: sinc² and the projected Airy pattern, whose transfer
+functions are zero above `ν = 1/δ` (Diffraction, below). A pupil of finite
+size passes no spatial frequency above its size over the wavelength, and
+these kernels are its diffraction patterns. Every other transfer function
+in `grasp.kernels` is nonzero at arbitrarily high frequencies. What differs
+from kernel to kernel is how fast it falls:
 
 - **Kernels of finite extent** cannot be band-limited, since a function that
   is zero outside an interval has a transform that is zero over no interval.
@@ -158,19 +170,23 @@ frequency. What differs from kernel to kernel is how fast it falls:
   continuous at the center, but its curvature diverges there, as `ln|t|`,
   and its transform falls as `ν⁻³`.
 
+- **The diffraction kernels** are band-limited, and so extend to infinity:
+  a band-limited function cannot be zero over an interval. Their wings
+  fall as `t⁻²`, which is the kink of H at `ν = 0`.
+
 - **The generalized Gaussian** is the Gaussian at β = 2. For β not an even
   integer, `|t|^β` is not smooth at the center, and the transform falls as
   `ν^−(1+β)`: as `ν^−3.42` for Robertson's fit to AAOmega (the notebook).
 
 - **Products with a Gaussian**, `K ⊗ G`, such as the fiber LSF, the
   masked fiber ⊗ G and the slit ⊗ G, fall as fast as G's transform once
-  it is the smaller factor, and are no more band-limited than G is.
+  it is the smaller factor, and are band-limited only if K is.
 
 - **Sampled kernels read as band-limited** (`"bandlimited"` and
   `"bandlimited-average"`) are band-limited by construction: their transfer
   functions are zero above the samples' Nyquist frequency, `1/(2Δt)`
-  (Sampled kernels, below). They are the only band-limited kernels grasp
-  offers.
+  (Sampled kernels, below). With the diffraction kernels, they are the
+  band-limited kernels grasp offers.
 
 A kernel need not be band-limited for a plan to be exact. A band-limited
 input has no content above its lattice's Nyquist frequency, so the product
@@ -940,6 +956,256 @@ fitted. In the banded sums, the disk ⊗ G errs on the unit tones of
   length, and add them. Each roll angle of a slitless survey has its own φ,
   and so its own kernel.
 
+### Diffraction: sinc² and the projected Airy pattern
+
+A grating of N grooves, used in order m, spreads monochromatic light by its
+interference function, which is the diffraction pattern of the beam's
+pupil. For a pupil uniformly illuminated over a rectangle, near each order
+this is sinc², with first zeros at ±δ:
+
+```text
+K(t) = sinc²(t/δ) / δ,      H(ν) = max(0, 1 − |ν|δ),
+```
+
+where `sinc(x) = sin(πx)/(πx)` and `δ = λ/(mN)`, so that the diffraction
+limit of the resolving power is mN. A collimated beam is usually round, so
+the pupil is a disk rather than a rectangle. Its footprint on the grating
+is then an ellipse, which changes only δ: N is the number of grooves across
+the footprint along the dispersion. The disk's diffraction pattern is the
+Airy pattern, and summed perpendicular to the dispersion it is
+
+```text
+K(t) = δ H₁(2πt/δ) / (π² t²),      K(0) = 8/(3πδ),
+H(ν) = (2/π) [arccos q − q √(1 − q²)]   for q = |ν|δ ≤ 1, and 0 beyond,
+```
+
+where H₁ is the Struve function of order 1. H is the circular pupil's
+modulation transfer function along one axis: summing an image along a line
+keeps the slice of its 2D transform perpendicular to that line (the
+projection-slice theorem, as for the exponential disk above). The kernels
+are `sinc2_profile(t, delta)` and `sinc2_transfer(nu, delta)`, and
+`projected_airy_profile(t, delta)` and `projected_airy_transfer(nu, delta)`.
+Both are symmetric, so their mean is 0.
+
+![The diffraction kernels' profiles and transfer functions at a common
+FWHM, against the Gaussian, and the light beyond a reach](figures/diffraction.png)
+
+*sinc² (blue) and the projected Airy pattern (orange), at a common FWHM,
+against the Gaussian of that FWHM (dashed). Left: the profiles, of unit
+area. Center: the transfer functions, which are zero above `ν = 1/δ`,
+0.886/FWHM for sinc² and 1.002/FWHM for the projected Airy pattern. Right:
+the light beyond a reach R on both sides, `2 ∫_R^∞ K dt`, which falls only
+as `1/R` for both, and faster than any power for the Gaussian.*
+
+- **Widths.** The FWHM is 0.8859 δ for sinc² and 1.0017 δ for the
+  projected Airy pattern (`SINC2_FWHM_OVER_DELTA`,
+  `PROJECTED_AIRY_FWHM_OVER_DELTA`; `test_diffraction_fwhm`). The 2D Airy
+  pattern has dark rings, but its projection has no zeros: `H₁(z) ≥ 0.198`
+  for z ≥ 1, so the profile only ripples about its mean wing, while sinc²
+  falls to zero at every multiple of δ (the notebook).
+
+- **Band-limited.** H is zero above `ν = 1/δ`. So the FFT applies these
+  kernels exactly, with no ringing, even without a Gaussian factor, and
+  samples every δ/2 hold them exactly: 1.77 samples per FWHM for sinc², as
+  Robertson (2017) notes, and 2.00 for the projected Airy pattern.
+
+- **The wings** fall as `t⁻²`. Their mean is `δ/(2π² t²)` for sinc² and
+  `2δ/(π³ t²)` for the projected Airy pattern, so the light beyond a reach
+  R on both sides is `δ/(π² R)` and `4δ/(π³ R)` for R ≫ δ: 0.114 and 0.129
+  divided by R/FWHM. From quadrature of the profiles (the notebook):
+
+  | R / FWHM | 3 | 10 | 30 | 100 | 300 | 1000 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | sinc² | 3.6e-2 | 1.1e-2 | 3.8e-3 | 1.1e-3 | 3.8e-4 | 1.1e-4 |
+  | projected Airy | 4.3e-2 | 1.3e-2 | 4.3e-3 | 1.3e-3 | 4.3e-4 | 1.3e-4 |
+
+  A Gaussian holds 1.6e-12 of its light beyond 3 FWHM. The variance of
+  these kernels is infinite, and no practical reach makes the light beyond
+  it negligible; how grasp handles that light is the next section.
+
+- **The profiles.** sinc²'s is in closed form. JAX has no Struve function,
+  so `projected_airy_profile` is computed in two parts. Below `|t| = 8δ` it
+  is the inverse transform of H, written with `q = cos θ`,
+
+  ```text
+  K(t) = (4/(πδ)) ∫₀^{π/2} (θ − sin θ cos θ) sin θ cos(2πt cos θ/δ) dθ,
+  ```
+
+  whose integrand is smooth, by Gauss-Legendre quadrature on 64 nodes.
+  That quadrature needs about 2.5 nodes per δ of `|t|`, and beyond that it
+  fails abruptly, by up to half the peak. So beyond 8δ the profile takes
+  the Struve function's asymptotic form,
+  `H₁(z) = Y₁(z) + (2/π)(1 + z⁻² − 3z⁻⁴ + 45z⁻⁶ − …)`, with Y₁ from
+  Hankel's expansion, as `_j1` takes J₁. The profile matches SciPy's
+  `struve` to 4.1e-15 of its peak at every t from 0 to 1000δ
+  (`test_projected_airy_profile_struve`). The plans use only H.
+
+- **Checks.** The shared check that each transfer function is the
+  transform of its profile integrates the profile over a finite support,
+  which would leave out about `δ/(π² support)` of the light. These kernels
+  are checked the other way, the profile against the inverse transform of
+  H over its finite band, `K(t) = 2 ∫₀^{1/δ} H(ν) cos(2πνt) dν`: to 1.9e-16
+  (sinc²) and 7.1e-16 (Airy) of the peak, out to 300δ
+  (`test_diffraction_profile_is_inverse_transform`).
+
+- **Gradients.** Both are differentiable in δ, and the profiles in t too
+  (`test_diffraction_gradients`). At δ = 0, `H = 1`, but its gradient is
+  not zero as it is for the other kernels: `dH/dδ = −|ν|` for sinc² and
+  `−4|ν|/π` for the projected Airy pattern. This kink of H at `ν = 0` is
+  the `t⁻²` wings (`test_diffraction_zero_width_gradients`).
+
+**Where they matter.** Behind a seeing-limited slit, diffraction is
+negligible: an echelle's diffraction limit, mN, is several 10⁵. It sets the
+LSF of slitless spectra of point sources from space, and of
+diffraction-limited spectrographs. For a grism near a pupil, the grating's
+diffraction and the telescope's PSF are the same thing, and a point
+source's LSF is the PSF summed perpendicular to the dispersion: for an
+unobstructed circular pupil of diameter D, the projected Airy pattern with
+δ = λ/D on the sky, times the dispersion in Å per radian. With a constant Å
+per pixel, δ in Å then grows as λ, so it is constant in velocity, and the
+kernel joins the FFT's product.
+
+**As an instrument.** Give the diffraction kernel as K. In velocity,
+`sigma_v = 0` is allowed with a K, and since H is zero above `1/δ` the FFT
+applies K exactly with no Gaussian, for an input with no resolution of its
+own (an input's resolution is removed from a Gaussian, so it needs one).
+For a grism whose point sources have δ = 912 km/s, a 2.4 m pupil under 46 Å
+per pixel of 0.13″ ([`usage.md`](usage.md), A point source through a grism):
+
+```python
+delta = 912.0                                                     # km/s
+airy = LSF(sigma_v=0.0, transfer=lambda nu: kernels.projected_airy_transfer(nu, delta),
+           reach=100 * kernels.PROJECTED_AIRY_FWHM_OVER_DELTA * delta)   # 100 FWHM
+```
+
+A real instrument has some blur besides diffraction, from aberrations or
+the detector's charge diffusion, so a Gaussian G is physical too, and it
+takes the input's resolution (the pixels themselves are averaged over by
+grasp, for an LSF). In λ an LSF needs one:
+the banded sums are exact only for a K smoothed by a Gaussian of at least
+`MIN_SIGMA` = 1.5 grid steps ([`lsf_and_prf.md`](lsf_and_prf.md)), and
+they evaluate K's transfer function up to `ν = 4/(πσ_G)` (Masked fiber,
+above). Under a grism of constant Å per pixel, δ in Å grows as λ, and so
+does the reach:
+
+```python
+per_lambda = 912.0 / grasp.CKMS                                   # δ / λ
+airy = LSF(sigma_lambda=4.0,                                      # the blur, Å
+           transfer=lambda nu, lam: kernels.projected_airy_transfer(nu, per_lambda * lam),
+           reach=lambda lam: 100 * kernels.PROJECTED_AIRY_FWHM_OVER_DELTA * per_lambda * lam)
+```
+
+The reach sets how much of the input each output reads, and is the user's
+choice (The reach of the diffraction kernels, below). In the banded sums
+the diffraction kernels ⊗ G, of FWHM 10 grid steps under G of σ = 1.5
+steps, err on unit tones by at most 3.6e-5 of their amplitude at a reach of
+100 FWHM (`tests/test_direct.py`, `test_diffraction_banded`).
+
+**What they leave out.**
+
+- **Other pupils.** A central obstruction makes the pupil an annulus, whose
+  transfer function also has a closed form (O'Neill 1956), not built here.
+  Spiders and segments have none, so a real telescope's PSF, summed
+  perpendicular to the dispersion (e.g. from STPSF), is a table
+  (`LSF.from_table`). So is a PSF with aberrations larger than the blur G
+  stands for, or a pupil illuminated unevenly.
+
+- **A finite extraction.** The projected profile sums the pattern over the
+  whole direction perpendicular to the dispersion. An extraction aperture
+  of finite height leaves out the pattern's perpendicular wings, which
+  changes the profile and gives it an area below 1, the aperture
+  correction. Such a profile is a table too.
+
+### The reach of the diffraction kernels
+
+A plan reads the input out to a reach beyond each output. For the other
+kernels the reach is where the kernel ends (the slit's half-width, v sin i),
+or where the light beyond it is negligible: 8σ for the Gaussian, and 36 h
+for the exponential disk, beyond which 1.1e-15 of the light lies. The
+diffraction kernels' wings fall as `t⁻²`, so the light beyond a reach R
+falls only as `1/R`: leaving out 1e-3 takes 114 FWHM (sinc²) or 129 FWHM
+(the projected Airy pattern), and 1e-6 more than 10⁵ FWHM. A Gaussian G does not help, since `K ⊗ G` has the same
+wings. So the reach must be set by a tolerance, and something must be done
+with the light beyond it. The same holds for any kernel with `t⁻²` wings,
+such as the Lorentzian.
+
+grasp keeps H whole. The transfer functions are the ideal, band-limited
+ones, and the reach sets only how much of the input each output reads.
+What becomes of the light beyond the reach depends on the route:
+
+- **The FFT route** (an LSF in velocity) applies H whole, to a window of the
+  outputs ± the reach and the reading's margin. It removes the straight
+  line through the window's end values before the FFT and restores it
+  after ([`methods.md`](methods.md), Step 3), and a symmetric
+  kernel of unit area maps a straight line to itself, so beyond the window
+  that line stands in for the input. The window's two ends also wrap onto
+  each other at the FFT's period, at least twice the reach apart. The
+  kernel keeps its unit area and its band limit. On Gaussian lines on a
+  straight continuum, the plan matches this description to 1.9e-13 of the
+  continuum, and the wraparound alone is 2.4e-6 at a reach of 50δ
+  (`tests/test_smoother.py`, `test_diffraction_lsf_in_velocity`).
+
+- **The banded route** (an LSF or a PRF in λ) sums each output over the
+  grid nodes within its band, the reach plus 8σ_G on each side. It finds
+  `K ⊗ G` by inverting `H_K H_G` with a frequency step of one over the
+  band's width, so its weights are `K ⊗ G` periodized at that width, taken
+  over one period, and (output-centered) normalized: the light beyond the
+  band is folded back into it, and flux is kept. The weights match that
+  form to 5.8e-15 of their largest (`test_diffraction_banded`).
+
+**Why this choice.** Two others were measured first: to drop the light
+beyond the reach, so that the kernel's area is 1 − ε, as an aperture drops
+a PSF's far wings; or to truncate the profile at the reach and renormalize
+it, as for the Moffat, at the cost of a band limit that holds only to about
+ε. Each was applied to two test spectra, with kernels of FWHM 600 km/s
+(R = 500, `composite_R3k_prism`, outputs at 7500–10,000 Å) and 150 km/s
+(R = 2000, `composite_R10k_nir`, outputs at 12,000–14,500 Å), and compared
+with the whole kernel applied to the whole input, continued beyond its ends
+by the straight line through them. The largest error at the outputs,
+relative to the local flux, after a cubic in ln λ is fitted to it and
+removed (the raw error in parentheses), for sinc²
+(`sandbox/diffraction-reach/measure.py`):
+
+| reach | drop | truncate and renormalize | banded, as grasp does | FFT, as grasp does |
+| --- | --- | --- | --- | --- |
+| R = 500, 30 FWHM | 5.4e-4 (4.1e-3) | 5.4e-4 (6.1e-4) | 1.3e-4 (4.9e-4) | 3.8e-5 (3.4e-4) |
+| R = 500, 100 FWHM | 1.3e-4 (1.0e-3) | 1.3e-4 (3.6e-4) | 3.8e-5 (3.0e-4) | 3.5e-5 (3.1e-4) |
+| R = 2000, 30 FWHM | 3.2e-4 (4.1e-3) | 3.2e-4 (3.5e-4) | 4.3e-5 (9.9e-5) | 1.6e-5 (9.0e-5) |
+| R = 2000, 100 FWHM | 1.0e-4 (1.3e-3) | 1.0e-4 (1.4e-4) | 5.7e-6 (6.0e-5) | 2.6e-6 (5.8e-5) |
+
+The projected Airy pattern's errors are within a factor of 1.6 of these.
+Several things follow. First, dropping the light is the renormalized kernel
+times `1 − ε`, so the two agree once any normalization is fitted, and
+without one the dropped light is itself the error, ε. Second, the raw errors of
+every option stop falling beyond about 30 FWHM. With an infinite variance,
+the whole kernel applied to a curved continuum depends on the spectrum far
+away: the continuum's curvature, `f″t²/2`, times the `t⁻²` wings, adds
+light in proportion to the distance, out to where the spectrum (or the
+bandpass) ends. Even the reference itself moves by 4e-6 (R = 500) and
+1.6e-5 (R = 2000) of the local flux when the input is continued beyond its
+ends by its end values instead of the line. A continuum polynomial absorbs
+this, and after one the errors fall roughly as `1/R`. Third, the plans as
+they are, with H whole, did better than both other options at every reach
+from 3 to 100 FWHM: by 3–40 times after the polynomial at 30 and 100 FWHM.
+At 300 FWHM, on the R = 500 spectrum, all four were within 1.5 times of
+each other (2.2–3.2e-5). And they keep flux, and needed no new code.
+
+**Choosing a reach.** The error is about the light beyond the reach times
+the spectrum's departure from a smooth continuum, at the outputs nearest
+the window's ends; outputs farther inside see more of the input. So with a
+continuum polynomial in the fit, a reach of 100 FWHM held the errors in the
+table above below 4e-5 of the local flux for both routes, and 30 FWHM did
+so for the FFT route; the examples in this manual use 100 FWHM. The reach
+has two costs. The input must cover the outputs ± the reach, which is a
+factor 1.22 in λ on each side at 100 FWHM and R = 500, and 1.36 at R = 328
+(the grism of [`usage.md`](usage.md)). And the banded sums cost in
+proportion to it.
+
+In practice the far wings of a measured LSF are also set by scattered light
+as much as by diffraction, so beyond some tens of FWHM a measured table
+(`LSF.from_table`) may describe the instrument better than the ideal
+pattern.
+
 ### Generalized Gaussian
 
 ```text
@@ -1175,6 +1441,11 @@ at most 3.2e-6, below the 1.5e-5 of the Gaussian alone. Without G, a top-hat
   disk's projection against the profile at its scale length along the
   dispersion, to 2.2e-16;
 
+- the diffraction kernels' profiles against the inverse transforms of their
+  band-limited transfer functions, to 7.1e-16 of the peak; the projected
+  Airy profile against SciPy's Struve function, to 4.1e-15; their FWHM;
+  and their finite gradients at zero width, `−|ν|` and `−4|ν|/π`;
+
 - sampled kernels against the transforms of their interpolants, including
   an asymmetric one, to 1e-11, and the change in variance each reading
   makes;
@@ -1184,7 +1455,7 @@ at most 3.2e-6, below the 1.5e-5 of the Gaussian alone. Without G, a top-hat
 
 - gradients of every width and shape parameter (including ε, h₃, h₄, both
   widths of the masked fiber, the slit's σ (or FWHM and β), a and s, the
-  disk's scale length, and sampled values)
+  disk's scale length, the diffraction kernels' δ, and sampled values)
   against finite differences, to second order, and finite, zero gradients
   at zero width.
 
@@ -1194,6 +1465,11 @@ lattice (1.9e-13 at z = 0, 1.6e-12 at z = 0.1) and off any lattice by
 spreading (9.5e-13), and narrower than a grid step (3.3e-13); the same for
 the slit, centered and off center (3.5e-13); and the bare top-hat, rotation
 and macroturbulence kernels on unresolved features, against the reference.
+[`tests/test_smoother.py`](../tests/test_smoother.py) and
+[`tests/test_direct.py`](../tests/test_direct.py) check the diffraction
+kernels through the FFT and banded routes (The reach of the diffraction
+kernels, above), and [`tests/test_reference.py`](../tests/test_reference.py)
+the reference's sinc², by its antiderivatives.
 
 ## References
 
@@ -1212,8 +1488,11 @@ and macroturbulence kernels on unresolved features, against the reference.
 - Rix, H.-W. & White, S. D. M. 1992, MNRAS 254, 389; Rix, H.-W. et al.
   1997, ApJ 488, 702: LOSVD families, and why the series has no h₁ or h₂.
 
+- O'Neill, E. L. 1956, JOSA 46, 285: the transfer function of an annular
+  pupil (not built).
+
 - Robertson, J. G. 2013, PASA 30, e048; 2017, PASA 34, e035: the projected
-  circle and the fiber LSF.
+  circle and the fiber LSF; sinc² as the band-limited LSF.
 
 - Trujillo, I. et al. 2001, MNRAS 328, 977
   ([astro-ph/0109067](https://arxiv.org/abs/astro-ph/0109067)): the Moffat

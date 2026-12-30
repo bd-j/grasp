@@ -5,7 +5,9 @@
 # the Gaussian of that FWHM; how fast their transfer functions fall; the masked
 # fiber and its top-hat approximation; a point source's seeing, Gaussian or Moffat,
 # clipped by a slit, against the filled slit; a slitless source's projected
-# exponential disk; and what each reading of a sampled kernel does to it.
+# exponential disk; the diffraction kernels, sinc² and the projected Airy pattern,
+# and the light their wings hold beyond a reach; and what each reading of a
+# sampled kernel does to it.
 #
 # Offsets `t` and frequencies `ν` are in units of the common FWHM, and profiles
 # have unit area.
@@ -96,6 +98,8 @@ radius = 1 / np.sqrt(3)                                 # projected circle: FWHM
 fwhm_disk = fwhm_symmetric(
     lambda tt: np.atleast_1d(kernels.exponential_disk_profile(jnp.asarray(tt), 1.0)), 3.0)
 h_disk = 1 / fwhm_disk                                  # exponential disk: FWHM = 2.514 h
+delta_sinc2 = 1 / kernels.SINC2_FWHM_OVER_DELTA          # sinc²: FWHM = 0.8859 δ
+delta_airy = 1 / kernels.PROJECTED_AIRY_FWHM_OVER_DELTA  # projected Airy: FWHM = 1.0017 δ
 
 
 def masked_optics(nu, r):
@@ -144,9 +148,14 @@ OTHERS = [
     (f"Generalized Gaussian\nβ = {BETA_GG}", kernels.generalized_gaussian_profile(t, 1.0, BETA_GG)),
     (f"Moffat, truncated\nβ = {BETA_MOFFAT}", kernels.moffat_profile(t, 1.0, BETA_MOFFAT, CUTOFF)),
 ]
+DIFFRACTION = [
+    ("sinc²\n(rectangular pupil)", kernels.sinc2_profile(t, delta_sinc2)),
+    ("Projected Airy pattern\n(circular pupil)", kernels.projected_airy_profile(t, delta_airy)),
+]
 ROWS = [("Physical kernels, named by the Smoother", PHYSICAL),
         ("Instrumental kernels with closed-form transfer functions", INSTRUMENTAL),
-        ("A slitless source, and instrumental kernels used as samples", OTHERS)]
+        ("A slitless source, and instrumental kernels used as samples", OTHERS),
+        ("Band-limited kernels: diffraction", DIFFRACTION)]
 
 # check: every profile but the top-hat (which has no slope there) is at half its
 # maximum at |t| = 1/2 from its peak
@@ -159,16 +168,17 @@ for _, row in ROWS:
 # %% [markdown]
 # ## Profiles
 #
-# Each kernel (dark) against the Gaussian of the same FWHM (dashed), in three
+# Each kernel (dark) against the Gaussian of the same FWHM (dashed), in four
 # groups: the physical kernels the `Smoother` names; the instrumental ones with
-# closed-form transfer functions; and a slitless source's projected exponential
-# disk, with two measured LSF shapes that have no closed-form transfer function and
-# are used as samples.
+# closed-form transfer functions; a slitless source's projected exponential disk,
+# with two measured LSF shapes that have no closed-form transfer function and are
+# used as samples; and the diffraction kernels, whose transfer functions are zero
+# above a frequency.
 
 # %%
 gauss = np.asarray(kernels.gaussian_profile(t, sigma))
-fig = plt.figure(figsize=(7.6, 7.4))
-subfigs = fig.subfigures(3, 1)
+fig = plt.figure(figsize=(7.6, 9.8))
+subfigs = fig.subfigures(len(ROWS), 1)
 for r, (subfig, (heading, row)) in enumerate(zip(subfigs, ROWS)):
     axes = subfig.subplots(1, 5)
     subfig.subplots_adjust(left=0.09, right=0.98, top=0.76, bottom=0.2, wspace=0.12)
@@ -193,7 +203,8 @@ for r, (subfig, (heading, row)) in enumerate(zip(subfigs, ROWS)):
             ax.tick_params(labelleft=False)
         else:
             ax.set_ylabel("K × FWHM")
-        if r == 2 or (r == 1 and c >= len(OTHERS)):
+        # the x label on the lowest panel of each column
+        if r == len(ROWS) - 1 or c >= len(ROWS[r + 1][1]):
             ax.set_xlabel("t / FWHM")
     if r == 2:
         # the legend sits in the row's empty slots
@@ -616,6 +627,86 @@ for R in (5, 10, 20, 30, 36):
 # H falls as ν⁻³: its log slope between νh = 10 and 100
 H_d = np.asarray(kernels.exponential_disk_transfer(jnp.array([10.0, 100.0]), 1.0))
 print(f"H falls as ν^{np.log(H_d[1] / H_d[0]) / np.log(10):.3f}")
+
+# %% [markdown]
+# ## The diffraction kernels
+#
+# sinc² (diffraction by a rectangular pupil) and the projected Airy pattern (a
+# circular pupil's Airy pattern summed perpendicular to the dispersion), at a common
+# FWHM: their profiles against the Gaussian of that FWHM; their transfer functions,
+# zero above `1/δ`, on linear axes, since a band-limited transform falls off a log
+# axis; and the light the wings hold beyond a reach R on both sides,
+# `2 ∫_R^∞ K dt`, against R. The wings fall as `t⁻²`, so that light falls only as
+# `1/R`: `δ/(π² R)` for sinc² and `4δ/(π³ R)` for the projected Airy pattern,
+# from the wings' mean, `δ/(2π² t²)` and `2δ/(π³ t²)`. The light beyond R comes from
+# quadrature of the profile out to 4000 δ and those means beyond.
+
+# %%
+from scipy.integrate import cumulative_simpson
+from scipy.special import ndtr, struve
+
+print(f"FWHM: sinc² {kernels.SINC2_FWHM_OVER_DELTA} δ, projected Airy "
+      f"{kernels.PROJECTED_AIRY_FWHM_OVER_DELTA} δ")
+# the 2D Airy pattern has zeros, its projection none: H₁(z) > 0 for z > 0, where
+# it starts as 2z²/(3π), and K's ripples stay above zero
+zz = np.linspace(1.0, 2000, 2_000_001)
+print(f"projected Airy: H₁(z) ≥ {struve(1, zz).min():.3f} for 1 ≤ z ≤ 2000 (its mean is 2/π = "
+      f"{2 / np.pi:.3f}); K(0) δ = {float(kernels.projected_airy_profile(jnp.asarray(0.0), 1.0)):.6f}"
+      f" = 8/(3π) = {8 / (3 * np.pi):.6f}")
+
+
+def light_beyond(profile, mean_wing, reaches, n_per=64, far=4000):
+    """2 ∫_R^∞ K for a unit δ: Simpson's rule out to ``far``, and the wings' mean ``mean_wing / t²`` beyond."""
+    tq = np.linspace(0.0, far, far * n_per + 1)
+    c = cumulative_simpson(np.asarray(profile(jnp.asarray(tq), 1.0)), x=tq, initial=0.0)
+    beyond = c[-1] - c + mean_wing / far
+    return 2 * np.interp(reaches, tq, beyond)
+
+
+fw = {"sinc²": kernels.SINC2_FWHM_OVER_DELTA, "projected Airy": kernels.PROJECTED_AIRY_FWHM_OVER_DELTA}
+wing = {"sinc²": 1 / (2 * np.pi**2), "projected Airy": 2 / np.pi**3}
+prof = {"sinc²": kernels.sinc2_profile, "projected Airy": kernels.projected_airy_profile}
+R_fwhm = np.array([1, 3, 10, 30, 100, 300, 1000, 3000])
+beyond = {name: light_beyond(prof[name], wing[name], R_fwhm * fw[name]) for name in prof}
+print("R / FWHM       " + "".join(f"{r:>10g}" for r in R_fwhm))
+for name in prof:
+    print(f"{name:15s}" + "".join(f"{b:10.2e}" for b in beyond[name])
+          + f"   × R/FWHM at 1000: {beyond[name][-2] * 1000:.4f}")
+print("Gaussian       " + "".join(f"{2 * ndtr(-r * SIGMA_TO_FWHM):10.2e}" for r in R_fwhm))
+
+# %%
+td = np.linspace(-3, 3, 3001)
+nu_d = np.linspace(0, 1.4, 1401)
+R_plot = np.logspace(0, 3.5, 200)
+fig, axes = plt.subplots(1, 3, figsize=(7.6, 2.6))
+diffraction = [("sinc²", delta_sinc2, kernels.sinc2_profile, kernels.sinc2_transfer, COLORS[0]),
+               ("projected Airy", delta_airy, kernels.projected_airy_profile,
+                kernels.projected_airy_transfer, COLORS[1])]
+axes[0].plot(td, np.asarray(kernels.gaussian_profile(td, sigma)), color=GRAY, lw=1.0,
+             ls=(0, (3, 2)), label="Gaussian")
+axes[1].plot(nu_d, np.asarray(kernels.gaussian_transfer(nu_d, sigma)), color=GRAY, lw=1.0,
+             ls=(0, (3, 2)))
+axes[2].loglog(R_plot, 2 * ndtr(-R_plot * SIGMA_TO_FWHM), color=GRAY, lw=1.0, ls=(0, (3, 2)))
+for name, d, profile, transfer, c in diffraction:
+    axes[0].plot(td, np.asarray(profile(jnp.asarray(td), d)), color=c, lw=1.3, label=name)
+    axes[1].plot(nu_d, np.asarray(transfer(jnp.asarray(nu_d), d)), color=c, lw=1.3)
+    axes[2].loglog(R_plot, light_beyond(profile, wing[name], R_plot * fw[name]), color=c, lw=1.3)
+axes[0].set_xlabel("t / FWHM")
+axes[0].set_ylabel("K × FWHM")
+axes[0].set_title("profiles")
+axes[0].set_ylim(-0.03, 1.05)
+axes[1].set_xlabel("frequency ν × FWHM")
+axes[1].set_ylabel("H")
+axes[1].set_title("transfer functions")
+axes[2].set_xlabel("reach R / FWHM")
+axes[2].set_ylabel("light beyond ±R")
+axes[2].set_title("light beyond the reach")
+axes[2].set_ylim(1e-5, 1)
+handles, labels = axes[0].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.02))
+fig.tight_layout(rect=(0, 0.08, 1, 1))
+save(fig, "diffraction.png")
+
 
 # %% [markdown]
 # ## Readings of a sampled kernel

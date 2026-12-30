@@ -18,7 +18,10 @@ fitted line positions, widths and peaks, and how much noise they add.
 
 - **2 px per FWHM is not the Nyquist limit.** Most LSFs alias at that
   sampling. Only a sinc² LSF (a diffraction-limited slit) is band-limited, at
-  1.77 px/FWHM ([`sampling.md`](sampling.md)). For high-precision
+  1.77 px/FWHM ([`sampling.md`](sampling.md)). grasp has it as
+  `kernels.sinc2_profile` and `sinc2_transfer`, with the projected Airy
+  pattern, a circular pupil's, which is band-limited at 2.00 px/FWHM
+  ([`kernels.md`](kernels.md), Diffraction). For high-precision
   work he quotes Chance et al. (2005), 4.5–6.5 px/FWHM for a Gaussian LSF
   after pixel convolution, and HARPS, at 3.2 px/FWHM.
 

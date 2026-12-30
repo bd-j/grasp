@@ -159,7 +159,11 @@ straight line through the window's end values, pads the residual with zeros
 to a length with no prime factor above 7, and adds the line back after
 smoothing. Neither wraparound nor the seam then reaches the outputs, which
 lie at least the reach inside the window; a plan refuses an input that does
-not cover that, at every z in its range.
+not cover that, at every z in its range. The exception is a kernel whose
+wings fall as `t⁻²`, such as the diffraction kernels: some of their light
+lies beyond any reach, and there the line through the window's ends stands
+in for the input beyond the window, and the ends wrap onto each other
+([`kernels.md`](kernels.md), The reach of the diffraction kernels).
 
 A kernel of unit area and mean `μ = ∫ t K(t) dt` maps the line `a + b x` to
 `a + b (x − μ)`, so the line is restored shifted by the kernels' mean, which
