@@ -373,53 +373,58 @@ def test_kernel_tones(fwhm):
             assert alone.max() > 1e-3, (name, alone)
 
 
-@pytest.mark.parametrize("name", ["sinc2", "projected_airy"])
-def test_diffraction_banded(name):
-    """A band-limited K ⊗ G by banded sums: K periodized over the band, normalized; tones within the light beyond.
+@pytest.mark.parametrize("name", ["sinc2", "projected_airy", "lorentzian"])
+def test_wings_banded(name):
+    """K ⊗ G by banded sums, for K with ``t⁻²`` wings: periodized over the band, normalized; tones within the light beyond.
 
-    K is the sinc² or the projected Airy pattern of FWHM 10 grid steps, with
-    a reach R of 100 FWHM, under G of σ = 1.5 steps (`MIN_SIGMA`). Its
-    wings fall as ``t⁻²``, and `banded_weights` inverts ``H_K H_G`` with a
-    frequency step of one over the band, P = 2 (R + `NSIGMA` σ): so each
-    output's weights are ``K ⊗ G`` periodized at P, over one period, and
-    normalized, which folds the light beyond the band back into it
-    (doc/kernels.md, The reach of the diffraction kernels). Measured: the
-    weights match that form to 5.8e-15 (sinc²) and 5.2e-15 (Airy) of their
-    largest. On unit tones at 0.003–0.3 cycles per step they err by at most
-    3.2e-5 and 3.6e-5, against ``H_K H_G`` times the tone: about 0.03 of the
-    light beyond the band, ε, within the bound 2ε of any kernel cut there.
+    K is the sinc², the projected Airy pattern or the Lorentzian, of FWHM 10
+    grid steps, with a reach R of 100 FWHM, under G of σ = 1.5 steps
+    (`MIN_SIGMA`). Its wings fall as ``t⁻²``, and `banded_weights` inverts
+    ``H_K H_G`` with a frequency step of one over the band, P = 2 (R +
+    `NSIGMA` σ): so each output's weights are ``K ⊗ G`` periodized at P,
+    over one period, and normalized, which folds the light beyond the band
+    back into it (doc/kernels.md, The reach of kernels with t⁻² wings).
+    Measured: the weights match that form to 5.8e-15 (sinc²), 6.4e-15 (Airy)
+    and 4.3e-15 (Lorentzian) of their largest. On unit tones at 0.003–0.3
+    cycles per step they err by at most 3.2e-5, 3.6e-5 and 9.0e-5, against
+    ``H_K H_G`` times the tone: 0.029 of the light beyond the band, ε, for
+    each, within the bound 2ε of any kernel cut there.
     """
     rng = np.random.default_rng(3)
     x = np.arange(8000.0)
     edges = 3500.0 + np.cumsum(np.r_[0.0, rng.uniform(40.0, 60.0, 12)])
     centers = 0.5 * (edges[1:] + edges[:-1])
     phase = rng.uniform(0, 2 * np.pi, centers.size)
+    # each kernel's transfer function, its FWHM per unit width, and its wings' light
+    # beyond R on both sides, per unit width / R
     transfer, ratio, wings = dict(
         sinc2=(kernels.sinc2_transfer, kernels.SINC2_FWHM_OVER_DELTA, 1 / np.pi**2),
         projected_airy=(kernels.projected_airy_transfer, kernels.PROJECTED_AIRY_FWHM_OVER_DELTA,
-                        4 / np.pi**3))[name]
-    delta, reach, s_g = 10.0 / ratio, 1000.0, 1.5
+                        4 / np.pi**3),
+        lorentzian=(kernels.lorentzian_transfer, 2.0, 2 / np.pi))[name]
+    width, reach, s_g = 10.0 / ratio, 1000.0, 1.5
     lsf = Profile(lambda lam: np.full(np.shape(lam), s_g),
-                  lambda nu, lam: np.asarray(transfer(nu.ravel(), delta))[None, :] * np.ones(lam.shape),
+                  lambda nu, lam: np.asarray(transfer(nu.ravel(), width))[None, :] * np.ones(lam.shape),
                   lambda lam: np.full(np.shape(lam), reach))
     node, out, weight = banded_weights(0.0, 1.0, "wavelength", centers, centers, lsf)
 
-    # K ⊗ G periodized at P, from its Fourier series, normalized as the weights are
+    # K ⊗ G periodized at P, from its Fourier series up to where G's transform is
+    # exp(−NSIGMA²/2), normalized as the weights are
     period = 2 * (reach + NSIGMA * s_g)
     t = centers[out] - x[node]
-    j = np.arange(1, int(period / delta) + 2)
-    h_kg = np.asarray(transfer(j / period, delta)) * kernels.gaussian_transfer(j / period, s_g)
+    j = np.arange(1, int(period * NSIGMA / (2 * np.pi * s_g)) + 2)
+    h_kg = np.asarray(transfer(j / period, width)) * kernels.gaussian_transfer(j / period, s_g)
     periodic = (1 + 2 * np.cos(2 * np.pi * np.outer(t, j) / period) @ h_kg) / period
     periodic /= np.bincount(out, periodic)[out]
     assert np.max(np.abs(weight - periodic)) < 1e-13 * weight.max()
 
     # unit tones, against the whole kernel's response
     nus = np.array([0.003, 0.02, 0.05, 0.08, 0.3])
-    h_tone = np.asarray(transfer(nus, delta) * kernels.gaussian_transfer(nus, s_g))
+    h_tone = np.asarray(transfer(nus, width) * kernels.gaussian_transfer(nus, s_g))
     err = [np.max(np.abs(np.bincount(out, weight * np.cos(2 * np.pi * nu * x[node] + phase[out]))
                          - h * np.cos(2 * np.pi * nu * centers + phase)))
            for nu, h in zip(nus, h_tone)]
-    beyond = wings * delta / (reach + NSIGMA * s_g)
+    beyond = wings * width / (reach + NSIGMA * s_g)
     assert np.max(err) < 2 * beyond
 
 

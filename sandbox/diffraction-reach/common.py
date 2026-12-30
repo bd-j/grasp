@@ -48,8 +48,21 @@ def airy_transfer(nu, delta):
     return 2 / np.pi * (np.arccos(q) - q * np.sqrt(1 - q**2))
 
 
-KERNELS = {"sinc2": (sinc2_profile, sinc2_transfer, 0.885893),
-           "airy": (airy_profile, airy_transfer, 1.001682)}   # name: (K, H, FWHM/δ)
+def lorentzian_profile(t, gamma):
+    """(γ/π)/(t² + γ²), of half-width at half maximum γ."""
+    return gamma / (np.pi * (t**2 + gamma**2))
+
+
+def lorentzian_transfer(nu, gamma):
+    """exp(−2πγ|ν|)."""
+    return np.exp(-2 * np.pi * gamma * np.abs(nu))
+
+
+# name: (K, H, FWHM per unit width, the frequency in units of 1/width beyond which
+# H is below e⁻⁴⁰ or zero); the width is δ, or the Lorentzian's γ
+KERNELS = {"sinc2": (sinc2_profile, sinc2_transfer, 0.885893, 1.0),
+           "airy": (airy_profile, airy_transfer, 1.001682, 1.0),
+           "lorentzian": (lorentzian_profile, lorentzian_transfer, 2.0, 40 / (2 * np.pi))}
 
 
 # --- the input ---------------------------------------------------------------

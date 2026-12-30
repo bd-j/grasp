@@ -160,6 +160,11 @@ def convolve(x, f, x_out, kernel, width, epsilon=None, beta=None, cutoff=None, h
           renormalized: about ``δ/(π² cutoff)`` of its light is left out.
           A truth for the whole kernel smooths a residual that is zero
           beyond the cutoff.
+        + ``"lorentzian"`` - ``(γ/π)/(t² + γ²)``
+          (`grasp.kernels.lorentzian_profile`); ``width`` is γ, the
+          half-width at half maximum. Its wings fall as ``t⁻²`` too, so it is
+          integrated over ``|t| ≤ cutoff`` only, as ``"sinc2"`` is: about
+          ``2γ/(π cutoff)`` of its light is left out.
     width : float or ndarray of shape ``(M,)``
         Kernel width (see ``kernel``) for each output, in units of ``x``.
     epsilon : float, optional
@@ -168,8 +173,8 @@ def convolve(x, f, x_out, kernel, width, epsilon=None, beta=None, cutoff=None, h
         Moffat power-law index, required for ``"moffat"``.
     cutoff : float, optional
         Truncation half-width of the Moffat profile, or the half-width over
-        which ``"sinc2"`` is integrated, in units of ``x``; required for
-        both.
+        which ``"sinc2"`` and ``"lorentzian"`` are integrated, in units of
+        ``x``; required for all three.
     h3, h4 : float, optional
         Gauss-Hermite coefficients, required for ``"gausshermite"``.
     reading : {"linear", "constant"}, optional
@@ -191,8 +196,8 @@ def convolve(x, f, x_out, kernel, width, epsilon=None, beta=None, cutoff=None, h
         raise ValueError("the rotation kernel requires `epsilon`")
     if kernel == "moffat" and (beta is None or cutoff is None):
         raise ValueError("the moffat kernel requires `beta` and `cutoff`")
-    if kernel == "sinc2" and cutoff is None:
-        raise ValueError("the sinc2 kernel requires `cutoff`")
+    if kernel in ("sinc2", "lorentzian") and cutoff is None:
+        raise ValueError(f"the {kernel} kernel requires `cutoff`")
     if kernel == "gausshermite" and (h3 is None or h4 is None):
         raise ValueError("the gausshermite kernel requires `h3` and `h4`")
     if reading not in ("linear", "constant"):
@@ -211,7 +216,7 @@ def convolve(x, f, x_out, kernel, width, epsilon=None, beta=None, cutoff=None, h
             support = width
         case "macroturbulence":
             support = NSIGMA * width / np.sqrt(2)
-        case "moffat" | "sinc2":
+        case "moffat" | "sinc2" | "lorentzian":
             support = np.full(x_out.shape, cutoff)
         case _:
             raise ValueError(f"unknown kernel {kernel!r}")
@@ -251,7 +256,8 @@ def _moments(t, kernel, width, epsilon=None, beta=None, cutoff=None, h3=None, h4
         Offsets from the kernel center.
     kernel : str
         ``"gaussian"``, ``"tophat"``, ``"rotation"``, ``"macroturbulence"``,
-        ``"moffat"``, ``"gausshermite"`` or ``"sinc2"`` (see `convolve`).
+        ``"moffat"``, ``"gausshermite"``, ``"sinc2"`` or ``"lorentzian"``
+        (see `convolve`).
     width : float
         Kernel width (see `convolve`).
     epsilon, beta, cutoff, h3, h4 : float or None
@@ -328,6 +334,9 @@ def _moments(t, kernel, width, epsilon=None, beta=None, cutoff=None, h3=None, h4
             m1 = np.where(zero, -(np.euler_gamma + np.log(2 * np.pi)),
                           np.log(np.where(zero, 1.0, a)) - ci)
             return m0, width / (2 * np.pi**2) * m1
+        case "lorentzian":
+            # (γ/π)/(t² + γ²):  ∫ K dt = arctan(t/γ)/π,  ∫ t K dt = (γ/(2π)) ln(t² + γ²)
+            return np.arctan(t / width) / np.pi, width / (2 * np.pi) * np.log(t**2 + width**2)
 
 
 def pixel_average(func, edges, n_sub=1, n_gl=8):

@@ -80,7 +80,7 @@ across LSF shapes, and puts resolving power on a consistent scale.
   line's wavelength equally well, at equal flux and noise. Each turns the
   FWHM into a resolution element, `δλ = α FWHM` for the first and
   `δλ = β FWHM` for the second. The values of β (Table 2) are 1.129 for
-  sinc², 1.127 for a Gaussian, 1.605 for a Lorentzian, and 0.943 for the
+  sinc², 1.127 for a Gaussian, 1.605 for a Lorentzian (`kernels.lorentzian_*`), and 0.943 for the
   convolved projected circle. So at the same FWHM a fiber LSF resolves
   about 20% better than a Gaussian, and a Lorentzian about 30% worse.
   In grasp, R always describes a width: `R = λ/FWHM`
@@ -227,6 +227,15 @@ a point source, as a function of the source's position
 - **Rotation profile.** Gray's rotational broadening profile with linear
   limb darkening ε, `rotation_profile` and `rotation_transfer`
   ([`kernels.md`](kernels.md)). Section and page not yet checked.
+
+## Olivero, J. J. & Longbothum, R. L. 1977
+
+"Empirical fits to the Voigt line width: A brief review", JQSRT 17, 233.
+*Not read in this project.* The approximation to the Voigt profile's FWHM,
+`f_V ≈ 0.5346 f_L + √(0.2166 f_L² + f_G²)`, as it is widely quoted. Checked
+here against the exact FWHM of `voigt_profile`: within 2.4e-4 for every
+`f_L/f_G` from 10⁻³ to 10³ (`notebooks/kernels.ipynb`; [`kernels.md`](kernels.md),
+Lorentzian and Voigt).
 
 ## Sargent, W. L. W. et al. 1977 and 1978
 

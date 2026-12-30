@@ -6,8 +6,8 @@
 # fiber and its top-hat approximation; a point source's seeing, Gaussian or Moffat,
 # clipped by a slit, against the filled slit; a slitless source's projected
 # exponential disk; the diffraction kernels, sinc² and the projected Airy pattern,
-# and the light their wings hold beyond a reach; and what each reading of a
-# sampled kernel does to it.
+# and the light their wings hold beyond a reach; the Lorentzian and the Voigt
+# profile; and what each reading of a sampled kernel does to it.
 #
 # Offsets `t` and frequencies `ν` are in units of the common FWHM, and profiles
 # have unit area.
@@ -100,6 +100,18 @@ fwhm_disk = fwhm_symmetric(
 h_disk = 1 / fwhm_disk                                  # exponential disk: FWHM = 2.514 h
 delta_sinc2 = 1 / kernels.SINC2_FWHM_OVER_DELTA          # sinc²: FWHM = 0.8859 δ
 delta_airy = 1 / kernels.PROJECTED_AIRY_FWHM_OVER_DELTA  # projected Airy: FWHM = 1.0017 δ
+gamma_lor = 0.5                                         # Lorentzian: FWHM = 2γ
+
+
+def fwhm_voigt(s, g):
+    """The Voigt profile's FWHM, by root-finding its half maximum."""
+    return fwhm_symmetric(lambda tt: np.atleast_1d(kernels.voigt_profile(jnp.asarray(tt), s, g)),
+                          s + g)
+
+
+# the Voigt with f_L = f_G (2γ = 2.3548 σ), scaled to unit FWHM
+sigma_voigt = 1 / fwhm_voigt(1.0, SIGMA_TO_FWHM / 2)
+gamma_voigt = sigma_voigt * SIGMA_TO_FWHM / 2
 
 
 def masked_optics(nu, r):
@@ -148,14 +160,16 @@ OTHERS = [
     (f"Generalized Gaussian\nβ = {BETA_GG}", kernels.generalized_gaussian_profile(t, 1.0, BETA_GG)),
     (f"Moffat, truncated\nβ = {BETA_MOFFAT}", kernels.moffat_profile(t, 1.0, BETA_MOFFAT, CUTOFF)),
 ]
-DIFFRACTION = [
+WINGS = [
     ("sinc²\n(rectangular pupil)", kernels.sinc2_profile(t, delta_sinc2)),
     ("Projected Airy pattern\n(circular pupil)", kernels.projected_airy_profile(t, delta_airy)),
+    ("Lorentzian", kernels.lorentzian_profile(t, gamma_lor)),
+    ("Voigt\n" r"$f_L = f_G$", kernels.voigt_profile(t, sigma_voigt, gamma_voigt)),
 ]
 ROWS = [("Physical kernels, named by the Smoother", PHYSICAL),
         ("Instrumental kernels with closed-form transfer functions", INSTRUMENTAL),
         ("A slitless source, and instrumental kernels used as samples", OTHERS),
-        ("Band-limited kernels: diffraction", DIFFRACTION)]
+        ("Kernels with t⁻² wings: diffraction, Lorentzian and Voigt", WINGS)]
 
 # check: every profile but the top-hat (which has no slope there) is at half its
 # maximum at |t| = 1/2 from its peak
@@ -172,8 +186,9 @@ for _, row in ROWS:
 # groups: the physical kernels the `Smoother` names; the instrumental ones with
 # closed-form transfer functions; a slitless source's projected exponential disk,
 # with two measured LSF shapes that have no closed-form transfer function and are
-# used as samples; and the diffraction kernels, whose transfer functions are zero
-# above a frequency.
+# used as samples; and the kernels whose wings fall as t⁻²: the diffraction
+# kernels, whose transfer functions are zero above a frequency, the Lorentzian and
+# the Voigt profile.
 
 # %%
 gauss = np.asarray(kernels.gaussian_profile(t, sigma))
@@ -706,6 +721,93 @@ handles, labels = axes[0].get_legend_handles_labels()
 fig.legend(handles, labels, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.02))
 fig.tight_layout(rect=(0, 0.08, 1, 1))
 save(fig, "diffraction.png")
+
+
+# %% [markdown]
+# ## The Lorentzian and the Voigt profile
+#
+# The Lorentzian, `(γ/π)/(t² + γ²)`, and the Voigt profile, the Lorentzian convolved
+# with a Gaussian, at a common FWHM, against the Gaussian of that FWHM: their
+# profiles on a log axis, where the Lorentzian's `t⁻²` wings show; and their
+# transfer functions, `exp(−2πγ|ν|)` and that times the Gaussian's, which fall
+# exponentially but are never zero. Then: the light the Lorentzian holds beyond a
+# reach R, `1 − (2/π) arctan(R/γ)`; Olivero & Longbothum's (1977) approximation to
+# the Voigt's FWHM against the exact FWHM; and how much a bare Lorentzian rings on
+# a one-sample dip read as straight lines, on grasp's working grid (4 times finer
+# than the samples), against the dip smoothed exactly by the Lorentzian periodized
+# at the FFT's period, `(1/P) sinh(2πγ/P) / (cosh(2πγ/P) − cos(2πt/P))`, which
+# isolates the cut-off at the working grid's Nyquist frequency from the
+# wraparound.
+
+# %%
+from grasp.fft import FFTPlan
+from grasp.sampling import Samples
+
+print("R / FWHM       " + "".join(f"{r:>10g}" for r in R_fwhm))
+print("Lorentzian     " + "".join(f"{1 - 2 / np.pi * np.arctan(2 * r):10.2e}" for r in R_fwhm)
+      + f"   × R/FWHM at 1000: {1000 * (1 - 2 / np.pi * np.arctan(2000)):.4f}")
+
+# the Voigt's FWHM against Olivero & Longbothum's, over f_L / f_G from 1e-3 to 1e3
+worst, worst_mid = 0.0, 0.0
+for ratio in np.geomspace(1e-3, 1e3, 121):
+    s_g = 1 / SIGMA_TO_FWHM
+    f_l = ratio
+    approx = 0.5346 * f_l + np.sqrt(0.2166 * f_l**2 + 1)
+    err = abs(approx / fwhm_voigt(s_g, f_l / 2) - 1)
+    worst = max(worst, err)
+    if 0.2 <= ratio <= 3:
+        worst_mid = max(worst_mid, err)
+print(f"Voigt FWHM: Olivero & Longbothum within {worst:.1e} of the exact FWHM for f_L/f_G "
+      f"from 1e-3 to 1e3 ({worst_mid:.1e} from 0.2 to 3)")
+
+# a bare Lorentzian on a one-sample dip, read as straight lines
+X_dip = 5000.0 + np.arange(3000.0)
+dip = np.where(np.arange(X_dip.size) == 1500, 0.2, 1.0)
+g_nodes, g_weights = np.polynomial.legendre.leggauss(200)
+for gamma in (0.1, 0.25, 0.5, 1.0, 2.5):
+    x_out = X_dip[1500] + 0.37 + np.linspace(-30 * gamma - 10, 30 * gamma + 10, 801)
+    plan = FFTPlan(Samples(X_dip, reading="linear"), x_out, "wavelength", reach=200 * gamma + 2,
+                   interpolation="bandlimited")
+    out = np.asarray(plan(jnp.asarray(dip), kernels.lorentzian_transfer(jnp.asarray(plan.nu), gamma)))
+    P = plan.n * plan.dx
+    a = 2 * np.pi * gamma / P
+    truth = np.ones(x_out.size)
+    for lo in (-1.0, 0.0):
+        sq = lo + 0.5 + 0.5 * g_nodes
+        tq = x_out[None, :] - X_dip[1500] - sq[:, None]
+        periodic = np.sinh(a) / (P * (np.cosh(a) - np.cos(2 * np.pi * tq / P)))
+        truth -= (0.5 * g_weights * 0.8 * (1 - np.abs(sq))) @ periodic
+    print(f"bare Lorentzian, γ = {gamma} sample: largest error on the dip "
+          f"{np.max(np.abs(out - truth)):.1e}; H at 2 cycles per sample {np.exp(-4 * np.pi * gamma):.1e}")
+
+# %%
+tl = np.linspace(-6, 6, 6001)
+nu_l = np.linspace(0, 1.6, 1601)
+lorentz_family = [("Lorentzian", kernels.lorentzian_profile(tl, gamma_lor),
+                   kernels.lorentzian_transfer(nu_l, gamma_lor), COLORS[0]),
+                  ("Voigt, f_L = f_G", kernels.voigt_profile(tl, sigma_voigt, gamma_voigt),
+                   kernels.gaussian_transfer(nu_l, sigma_voigt)
+                   * kernels.lorentzian_transfer(nu_l, gamma_voigt), COLORS[1])]
+fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.7))
+axes[0].semilogy(tl, np.asarray(kernels.gaussian_profile(tl, sigma)), color=GRAY, lw=1.0,
+                 ls=(0, (3, 2)), label="Gaussian")
+axes[1].semilogy(nu_l, np.asarray(kernels.gaussian_transfer(nu_l, sigma)), color=GRAY, lw=1.0,
+                 ls=(0, (3, 2)))
+for name, k, H, c in lorentz_family:
+    axes[0].semilogy(tl, np.asarray(k), color=c, lw=1.3, label=name)
+    axes[1].semilogy(nu_l, np.asarray(H), color=c, lw=1.3)
+axes[0].set_xlabel("t / FWHM")
+axes[0].set_ylabel("K × FWHM")
+axes[0].set_title("profiles")
+axes[0].set_ylim(1e-4, 2)
+axes[1].set_xlabel("frequency ν × FWHM")
+axes[1].set_ylabel("H")
+axes[1].set_title("transfer functions")
+axes[1].set_ylim(1e-6, 1.5)
+handles, labels = axes[0].get_legend_handles_labels()
+fig.legend(handles, labels, loc="lower center", ncol=3, bbox_to_anchor=(0.5, -0.02))
+fig.tight_layout(rect=(0, 0.08, 1, 1))
+save(fig, "lorentzian.png")
 
 
 # %% [markdown]

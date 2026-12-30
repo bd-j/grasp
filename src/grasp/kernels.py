@@ -30,7 +30,8 @@ __all__ = ["gaussian_profile", "gaussian_transfer", "tophat_profile", "tophat_tr
            "slit_moffat_profile", "slit_moffat_transfer", "slit_moffat_mean",
            "exponential_disk_profile", "exponential_disk_transfer",
            "sinc2_profile", "sinc2_transfer", "projected_airy_profile",
-           "projected_airy_transfer", "generalized_gaussian_profile", "moffat_profile",
+           "projected_airy_transfer", "lorentzian_profile", "lorentzian_transfer",
+           "voigt_profile", "generalized_gaussian_profile", "moffat_profile",
            "sampled_transfer",
            "FIBER_SIGMA_OVER_RADIUS", "FIBER_FWHM_OVER_RADIUS", "SINC2_FWHM_OVER_DELTA",
            "PROJECTED_AIRY_FWHM_OVER_DELTA"]
@@ -933,6 +934,81 @@ def projected_airy_transfer(nu, delta):
     inside = q < 1
     qs = jnp.where(inside, q, 0.0)
     return jnp.where(inside, 2 / jnp.pi * (jnp.arccos(qs) - qs * jnp.sqrt(1 - qs**2)), 0.0)
+
+
+def lorentzian_profile(t, gamma):
+    """Lorentzian of half-width at half maximum ``gamma``: ``(γ/π) / (t² + γ²)``.
+
+    A Fabry-Pérot's transmission near each order, in the limit of high
+    finesse, and the natural and pressure broadening of a spectral line
+    (doc/kernels.md). The FWHM is 2γ. The wings fall as ``γ/(π t²)``: the
+    light beyond a reach R on both sides is ``1 − (2/π) arctan(R/γ)``, about
+    ``2γ/(π R)`` for ``R ≫ γ``.
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    gamma : float
+        Half-width at half maximum γ, in the units of ``t``; positive.
+
+    Returns
+    -------
+    K : array
+    """
+    return gamma / (jnp.pi * (t**2 + gamma**2))
+
+
+def lorentzian_transfer(nu, gamma):
+    """Fourier transform of `lorentzian_profile`: ``exp(−2πγ|ν|)``.
+
+    It falls exponentially, but is not band-limited. Its kink at ``ν = 0``
+    is the profile's ``t⁻²`` wings: at γ = 0, ``H = 1`` but
+    ``dH/dγ = −2π|ν|``.
+
+    Parameters
+    ----------
+    nu : array
+        Frequencies, in cycles per unit of ``t``.
+    gamma : float
+        Half-width at half maximum γ; zero gives ``H = 1``.
+
+    Returns
+    -------
+    H : array
+    """
+    return jnp.exp(-2 * jnp.pi * gamma * jnp.abs(nu))
+
+
+def voigt_profile(t, sigma, gamma):
+    """The Voigt profile: a Lorentzian of half-width γ convolved with a Gaussian of dispersion σ.
+
+    ``K(t) = Re w(z) / (σ √(2π))``, with ``z = (t + iγ)/(σ√2)`` and w the
+    Faddeeva function (`jax.scipy.special.wofz`), which matches SciPy's
+    ``voigt_profile`` to about 4e-14 of the peak (tested). γ = 0 gives the
+    Gaussian, and σ → 0 the Lorentzian. Its transfer function is
+    ``gaussian_transfer(nu, sigma) * lorentzian_transfer(nu, gamma)``, which
+    an `LSF` forms itself from a Gaussian G and the Lorentzian as K, so it
+    has no function of its own. Its FWHM is about
+    ``0.5346 f_L + √(0.2166 f_L² + f_G²)``, with ``f_L = 2γ`` and
+    ``f_G = 2.3548 σ``, within 2.4e-4 of the exact FWHM (Olivero &
+    Longbothum 1977; the kernels notebook).
+
+    Parameters
+    ----------
+    t : array
+        Offsets from the center.
+    sigma : float
+        Dispersion of the Gaussian, in the units of ``t``; positive.
+    gamma : float
+        Half-width at half maximum of the Lorentzian; zero or positive.
+
+    Returns
+    -------
+    K : array
+    """
+    z = (t + 1j * gamma) / (jnp.sqrt(2.0) * sigma)
+    return jnp.real(jss.wofz(z)) / (sigma * jnp.sqrt(2 * jnp.pi))
 
 
 # the FWHM of `sinc2_profile` and of `projected_airy_profile`, per unit δ (the
