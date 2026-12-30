@@ -144,18 +144,21 @@ pattern (a circular pupil), whose transfer functions are zero above a
 frequency; the Lorentzian; and the Voigt profile, a Lorentzian convolved
 with a Gaussian, here of equal FWHM.*
 
-![The upper envelopes of the transfer functions of the physical and the
-instrumental kernels, against frequency](figures/kernels_transfer.png)
+![The upper envelopes of the transfer functions of the physical, the
+instrumental and the diffraction kernels, against frequency](figures/kernels_transfer.png)
 
 *How fast the transfer functions fall, for the kernels of the top two rows
-above at the same FWHM. Several oscillate, so each curve is the upper
-envelope, the largest `|H|` at or above each frequency; for the complex
-Gauss-Hermite series it is that of `|H|`. The Gaussian of the same FWHM is
-dashed in both panels. Left: the physical kernels. Right: the instrumental
-kernels. The labels at right give the asymptotic power laws. The diffraction
-kernels' transfer functions fall to zero at a finite frequency, off these
-log axes; they, the Lorentzian's and the Voigt's are shown in their own
-sections, below.*
+above and the diffraction kernels, at the same FWHM. Several oscillate, so
+each curve is the upper envelope, the largest `|H|` at or above each
+frequency; for the complex Gauss-Hermite series it is that of `|H|`. The
+Gaussian of the same FWHM is dashed in every panel. Left: the physical
+kernels. Center: the instrumental kernels. The labels at right give the
+asymptotic power laws. Right: the diffraction kernels, sinc² (solid) and
+the projected Airy pattern (dash-dot), whose transfer functions are zero
+above `ν = 1/δ`, 0.886/FWHM and 1.002/FWHM, so their envelopes drop off the
+log axis there; the eight colors being taken, they are drawn in the
+kernels' dark ink, as above. The Lorentzian's and the Voigt's are shown in
+their own section, below.*
 
 The envelope bounds what a working grid drops above its Nyquist frequency.
 A kernel whose transform is cut there while still large "rings": the
