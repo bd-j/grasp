@@ -9,7 +9,7 @@ from scipy.integrate import quad
 from scipy.special import erf, j1
 
 from grasp import kernels, readings
-from grasp.resolution import sigma_from_R, subtract_quadrature
+from grasp.resolution import SIGMA_TO_FWHM, sigma_from_R, subtract_quadrature
 from analytic import macroturbulence_profile as macroturbulence_profile_np
 from analytic import rotation_profile as rotation_profile_np
 
@@ -501,6 +501,149 @@ def test_slit_broadcasts():
     assert H.shape == (3, NU.size)
     assert np.allclose(H[1], kernels.slit_transfer(jnp.asarray(NU), 1.0, 1.0, 0.2), rtol=0,
                        atol=1e-15)
+
+
+# (FWHM, β, a, s) for Moffat seeing in a slit: the seeing's FWHM from a fortieth of the
+# slit's width to its width, β from heavy wings to near-Gaussian, and the source at the
+# slit's center, inside it, on its edge and beyond it
+SLITS_MOFFAT = [(0.6, 4.765, 1.0, 0.0), (0.6, 2.5, 1.0, 0.4), (0.1, 2.5, 1.0, 0.3),
+                (2.0, 1.5, 1.0, -0.5), (0.05, 4.765, 1.0, 0.7), (0.8, 2.5, 1.0, 1.0),
+                (0.5, 3.0, 1.0, 1.4)]
+# up to 25 oscillations across a slit of half-width 1, within the default quadrature's range
+NU_MOFFAT = np.concatenate([NU, [3.7, 12.3]])
+
+
+def slit_moffat_integral(fwhm, beta, half_width, offset, f):
+    """∫ f(t) K(t) dt over the slit, for the Moffat slit kernel, by adaptive quadrature."""
+    k = lambda t: float(kernels.slit_moffat_profile(jnp.asarray(t), fwhm, beta, half_width,
+                                                    offset))
+    points = [offset] if abs(offset) < half_width else None
+    return quad(lambda t: f(t) * k(t), -half_width, half_width, epsabs=1e-15, epsrel=1e-13,
+                limit=4000, points=points)[0]
+
+
+@pytest.mark.parametrize("fwhm, beta, half_width, offset", SLITS_MOFFAT)
+def test_slit_moffat_transfer(fwhm, beta, half_width, offset):
+    """The Moffat slit kernel has unit area and the support of the slit; its transfer function and mean are its profile's.
+
+    Against adaptive quadrature over the slit, up to 25 oscillations across
+    it. Measured: area within 1.3e-14 of 1 (the default quadrature, which
+    normalizes the profile, against the adaptive one); H within 2.4e-14,
+    and H(0) within 4.4e-16 of 1; the mean within 1.5e-14.
+    """
+    area = slit_moffat_integral(fwhm, beta, half_width, offset, lambda t: 1.0)
+    assert area == pytest.approx(1, abs=1e-13)
+    H = np.asarray(kernels.slit_moffat_transfer(jnp.asarray(NU_MOFFAT), fwhm, beta, half_width,
+                                                offset))
+    numeric = np.array([slit_moffat_integral(fwhm, beta, half_width, offset,
+                                             lambda t: np.cos(2 * np.pi * nu * t))
+                        - 1j * slit_moffat_integral(fwhm, beta, half_width, offset,
+                                                    lambda t: np.sin(2 * np.pi * nu * t))
+                        for nu in NU_MOFFAT])
+    assert np.max(np.abs(H - numeric)) < 1e-13
+    assert abs(H[0] - 1) < 1e-14
+    mean = slit_moffat_integral(fwhm, beta, half_width, offset, lambda t: t)
+    assert float(kernels.slit_moffat_mean(fwhm, beta, half_width, offset)) == pytest.approx(
+        mean, abs=1e-13)
+    t = half_width * np.array([-1.5, -1.001, -0.999, 0.0, 0.999, 1.001, 1.5])
+    K = np.asarray(kernels.slit_moffat_profile(t, fwhm, beta, half_width, offset))
+    inside = np.abs(t) < half_width
+    assert np.all(K[~inside] == 0.0) and np.all(K[inside] > 0.0)
+
+
+@pytest.mark.parametrize("beta", [1.5, 2.5, 4.765])
+def test_slit_moffat_summed_along_slit(beta):
+    """Moffat seeing summed along the slit is a Moffat of index β − ½ with the same scale.
+
+    The 2D Moffat ``(1 + (x² + y²)/α²)^-β``, integrated over y by adaptive
+    quadrature, against `slit_moffat_profile` at the same offsets from the
+    source: their ratio is constant to 7.0e-16 of itself.
+    """
+    fwhm, half_width, offset = 0.7, 1.0, 0.2
+    alpha = fwhm / (2 * np.sqrt(2**(1 / beta) - 1))
+    t = np.array([-0.9, -0.3, 0.2, 0.5, 0.95])
+    summed = np.array([quad(lambda y: (1 + ((ti - offset)**2 + y**2) / alpha**2)**-beta,
+                            -np.inf, np.inf, epsabs=0, epsrel=1e-13)[0] for ti in t])
+    ratio = summed / np.asarray(kernels.slit_moffat_profile(t, fwhm, beta, half_width, offset))
+    assert np.ptp(ratio) / np.mean(ratio) < 1e-14
+
+
+def test_slit_moffat_limits():
+    """Large β is the Gaussian slit; a slit much wider than the seeing passes the Moffat; broad seeing fills the slit.
+
+    - β → ∞ at a fixed FWHM is a Gaussian of that FWHM, so the kernel tends
+      to `slit_transfer`, independently in closed form, as ``1/β``: measured
+      4.2e-5 at β = 1e4 and 4.2e-7 at 1e6.
+    - At a = 100α (β = 4.765, the light beyond the slit of order 1e-15), it
+      is the unclipped Moffat of index ``β − ½`` moved to the source, whose
+      transform is ``z^μ K_μ(z) / (2^(μ−1) Γ(μ))``, ``z = 2πα|ν|``,
+      ``μ = β − 1``: measured 4.6e-15 up to ν = 1/α with 512 nodes, which
+      the 200 oscillations across the slit need.
+    - At a FWHM of 2000a it is the slit's top-hat but for the seeing's
+      slope and curvature across the slit: measured 1.6e-7.
+    """
+    from scipy.special import gamma, kv
+
+    nu = jnp.linspace(0.0, 5.0, 101)
+    gauss = kernels.slit_transfer(nu, 0.6 / SIGMA_TO_FWHM, 1.0, 0.3)
+    diff = [float(jnp.max(jnp.abs(kernels.slit_moffat_transfer(nu, 0.6, beta, 1.0, 0.3) - gauss)))
+            for beta in (1e4, 1e6)]
+    assert diff[1] < 1e-6 and diff[0] / diff[1] == pytest.approx(100, rel=1e-2)
+
+    fwhm, beta = 0.1, 4.765
+    alpha = fwhm / (2 * np.sqrt(2**(1 / beta) - 1))
+    a, s = 100 * alpha, 20 * alpha
+    nu_w = np.linspace(0.0, 1 / alpha, 201)
+    z = np.maximum(2 * np.pi * alpha * nu_w, 1e-300)
+    mu = beta - 1
+    moffat = np.where(nu_w > 0, z**mu * kv(mu, z) / (2**(mu - 1) * gamma(mu)), 1.0) \
+        * np.exp(-2j * np.pi * nu_w * s)
+    H = kernels.slit_moffat_transfer(jnp.asarray(nu_w), fwhm, beta, a, s, n_nodes=512)
+    assert np.max(np.abs(np.asarray(H) - moffat)) < 1e-13
+
+    H = kernels.slit_moffat_transfer(nu, 2000.0, 2.5, 1.0, 0.2)
+    assert np.max(np.abs(H - kernels.tophat_transfer(nu, 2.0))) < 1e-6
+
+
+def test_slit_moffat_nodes():
+    """The default 128 nodes against 512, by oscillations across the slit, 2νa.
+
+    For the seeing's FWHM from 0.02 to 5 slit widths, β = 1.5, 2.5 and
+    4.765, the source centered and half-way to the edge. Measured: within
+    1.1e-14 up to 20 oscillations, and 1.0e-11 up to 30 (FWHM 0.02 w,
+    β = 1.5, off center; the sinh substitution keeps narrow seeing cheap).
+    """
+    a = 1.0
+    worst = {20: 0.0, 30: 0.0}
+    for fwhm in (0.02, 0.1, 0.6, 5.0):
+        for beta in (1.5, 2.5, 4.765):
+            for s in (0.0, 0.5):
+                for cycles in worst:
+                    nu = jnp.linspace(0.0, cycles / (2 * a), 61)
+                    ref = kernels.slit_moffat_transfer(nu, 2 * a * fwhm, beta, a, s, n_nodes=512)
+                    err = float(jnp.max(jnp.abs(
+                        kernels.slit_moffat_transfer(nu, 2 * a * fwhm, beta, a, s) - ref)))
+                    worst[cycles] = max(worst[cycles], err)
+    assert worst[20] < 1e-13 and worst[30] < 1e-10
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.6, 1.0, 1.4])
+def test_slit_moffat_gradients(offset):
+    """Gradients in the FWHM, β, a and s match finite differences, the mean's too."""
+    nu = jnp.asarray(NU)
+    check_grads(lambda f, b, a, o: kernels.slit_moffat_transfer(nu, f, b, a, o),
+                (0.6, 2.5, 1.0, offset), order=2)
+    check_grads(lambda f, b, a, o: kernels.slit_moffat_mean(f, b, a, o), (0.6, 2.5, 1.0, offset),
+                order=2)
+
+
+def test_slit_moffat_broadcasts():
+    """Widths of shape (L, 1) against frequencies of shape (1, F) give (L, F), as an LSF in λ needs."""
+    fwhm = jnp.array([[0.3], [0.6], [0.9]])
+    H = kernels.slit_moffat_transfer(jnp.asarray(NU)[None, :], fwhm, 2.5, 1.0, 0.2)
+    assert H.shape == (3, NU.size)
+    assert np.allclose(H[1], kernels.slit_moffat_transfer(jnp.asarray(NU), 0.6, 2.5, 1.0, 0.2),
+                       rtol=0, atol=1e-15)
 
 
 def test_moffat_profile():

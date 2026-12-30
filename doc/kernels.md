@@ -95,7 +95,8 @@ names, with the Gauss-Hermite series at h₃ = 0.1, h₄ = −0.05 and rotation 
 functions; the masked fiber is clipped at a = 2r/3 and convolved with a
 Gaussian of σ_G = r/15, for a fiber image of radius r; and a point source's
 seeing, of FWHM 0.6 w, is clipped by a slit of width w at whose center it
-sits, and convolved with a Gaussian of σ_G = w/10. Bottom row: two
+sits, and convolved with a Gaussian of σ_G = w/10 (Moffat seeing in a slit
+is compared with it in Seeing clipped by a slit, below). Bottom row: two
 measured LSF shapes with no closed-form transfer function, used as samples:
 Robertson's (2017) fit to AAOmega's LSF, and NGSL's Moffat, truncated at
 11.6 FWHM.*
@@ -575,9 +576,11 @@ the dispersion direction), a the slit's half-width, s the source's offset
 from the slit's center, and A the fraction of the seeing's light that the
 slit passes. Offsets are measured from the slit's center because that is
 where a filled slit puts its light, and so where a wavelength solution from
-arc lines puts each wavelength. The kernel is `slit_profile(t, sigma,
-half_width, offset)`, its transfer function `slit_transfer` and its mean
-`slit_mean`.
+arc lines puts each wavelength. For Gaussian seeing, the kernel is
+`slit_profile(t, sigma, half_width, offset)`, its transfer function
+`slit_transfer` and its mean `slit_mean`. Seeing with the broader wings of a
+Moffat profile is `slit_moffat_profile`, `slit_moffat_transfer` and
+`slit_moffat_mean` (Moffat seeing, below).
 
 ![The seeing, the light a slit passes from a centered and an off-center
 source, and the filled slit, bare and blurred by the optics](figures/slit.png)
@@ -690,6 +693,98 @@ against finite differences, at the center, inside, on the edge and beyond
 it (`test_slit_gradients`). σ must be positive: at σ = 0 the kernel is a
 delta function at s.
 
+**Moffat seeing.** Seeing has broader wings than a Gaussian. A Moffat
+profile, `(1 + r²/α²)^−β` at a distance r from the source, describes it
+better, with `β ≈ 4.765` for the PSF of atmospheric turbulence (Trujillo et
+al. 2001) and smaller β for broader wings. Summed along the slit it is a
+Moffat of index `β − ½` with the same α, so
+
+```text
+K(t) = (1 + (t − s)²/α²)^−(β−½) / A     for |t| ≤ a, and 0 beyond,
+α = FWHM / (2 √(2^(1/β) − 1)),
+```
+
+where FWHM is the seeing's (its radial profile's) and A the integral of the
+summed Moffat over the slit. The sum along the slit holds to 7.0e-16
+against the 2D Moffat integrated numerically
+(`test_slit_moffat_summed_along_slit`). It is exact only when the
+extraction sums the slit's whole length: unlike a Gaussian, a Moffat is not
+separable in the two directions, so a shorter extraction changes the
+profile. `slit_moffat_profile(t, fwhm, beta, half_width, offset)` takes the
+seeing's FWHM and β, greater than 1; as β grows at a fixed FWHM, the Moffat
+tends to the Gaussian of that FWHM.
+
+![Gaussian and Moffat seeing of the same FWHM summed along the slit, and the
+light each puts through it, blurred by the optics, against the filled
+slit](figures/slit_moffat.png)
+
+*Gaussian and Moffat seeing of the same FWHM, 0.6 w, from a source at the
+center of a slit of width w. Left: the seeing summed along the slit,
+unclipped: Gaussian (blue), and Moffat with β = 4.765 (yellow) and 2.5
+(pink); the dotted lines are the slit's edges. Right: the light each puts
+through the slit, convolved with the optics' Gaussian of σ = w/10, against
+the filled slit (dashed). Each profile has unit area.*
+
+At the same FWHM, Moffat seeing loses more light at the slit's edges than
+Gaussian seeing does, and gives a slightly broader LSF: summed along the
+slit, a Moffat has the smaller index `β − ½` and so is broader than its
+radial profile, while a Gaussian is not. An off-center source's lines move
+less, because the slit keeps more of the wing toward its center than of the
+wing toward its near edge, and a Moffat's wings hold more of the light. With
+optics of σ = w/10 (the notebook):
+
+| Seeing FWHM / w | 0.4 | 0.6 | 0.8 | 1.0 | 1.5 | 3.0 |
+| --- | --- | --- | --- | --- | --- | --- |
+| LSF FWHM / the filled slit's, Gaussian | 0.464 | 0.641 | 0.786 | 0.868 | 0.945 | 0.987 |
+| β = 4.765 | 0.497 | 0.678 | 0.810 | 0.880 | 0.948 | 0.987 |
+| β = 2.5 | 0.536 | 0.717 | 0.833 | 0.892 | 0.952 | 0.988 |
+| Light the slit passes, Gaussian | 0.997 | 0.950 | 0.859 | 0.761 | 0.568 | 0.305 |
+| β = 4.765 | 0.972 | 0.890 | 0.786 | 0.689 | 0.509 | 0.273 |
+| β = 2.5 | 0.908 | 0.799 | 0.692 | 0.600 | 0.439 | 0.234 |
+| Mean / s for s = w/4, Gaussian | 0.901 | 0.706 | 0.515 | 0.375 | 0.188 | 0.050 |
+| β = 4.765 | 0.828 | 0.622 | 0.454 | 0.334 | 0.173 | 0.048 |
+| β = 2.5 | 0.736 | 0.543 | 0.398 | 0.297 | 0.159 | 0.045 |
+
+**The Moffat's transfer function.** The clipped Moffat has no closed-form
+transform, so `slit_moffat_transfer` integrates by Gauss-Legendre
+quadrature, as `masked_fiber_transfer` does, on `n_nodes` nodes (128 by
+default), and its area and mean come from the same quadrature. Integrated in
+t, the Moffat's poles at `t = s ± iα` lie close to the slit when the seeing
+is narrow, and the quadrature converges slowly. With `t − s = α sinh ξ` the
+profile times dt becomes `α cosh^(2−2β) ξ dξ`, whose singularities lie at
+`ξ = ±iπ/2` however narrow the seeing, over an interval that grows only as
+`ln(a/α)`, so `slit_moffat_transfer` integrates in ξ. For seeing of FWHM
+0.02 w and β = 2.5, from a source a quarter of the slit's width off center,
+128 nodes in t miss by 2.2e-3 up to 20 oscillations across the slit, and 128
+in ξ by 7.8e-16; from a FWHM of 0.1 w up, both are exact to rounding (the
+notebook). The integrand oscillates `2νa` times across the slit. Against
+512 nodes, the default 128 are within 1.1e-14 up to 20 oscillations and
+1.0e-11 up to 30, for the seeing's FWHM from 0.02 to 5 slit widths, β from
+1.5 to 4.765, the source centered or off center (`test_slit_moffat_nodes`).
+As for the masked fiber, how far the quadrature must hold depends on the
+plan (As an instrument, below).
+
+- Against adaptive quadrature of the profile, for the seeing's FWHM from a
+  fortieth of the slit's width to its width, β from 1.5 to 4.765, and the
+  source at the slit's center, inside it, on its edge and beyond it, up to
+  25 oscillations across the slit: area within 1.3e-14 of 1, H within
+  2.4e-14, and the mean within 1.5e-14 (`test_slit_moffat_transfer`).
+
+- **Limits** (`test_slit_moffat_limits`). As β grows at a fixed FWHM, H
+  tends to the Gaussian slit's closed form, `slit_transfer`, as `1/β`:
+  4.2e-5 at β = 1e4 and 4.2e-7 at 1e6, an independent check of both. With a
+  slit 200α wide (β = 4.765, so that the light beyond it is of order
+  1e-15), H is the unclipped Moffat's transform, `z^μ K_μ(z) / (2^(μ−1)
+  Γ(μ))` with `z = 2πα|ν|`, `μ = β − 1` and K_μ the modified Bessel
+  function of the second kind, moved to the source: within 4.6e-15 up to
+  ν = 1/α, with the 512 nodes that the 200 oscillations across the slit
+  need. With seeing of FWHM 2000a it is the slit's top-hat, to 1.6e-7.
+
+- **Gradients.** The kernel is differentiable in the seeing's FWHM, β, a
+  and s, through the quadrature; the tests check them against finite
+  differences, the mean's too, with the source at the slit's center,
+  inside, on its edge and beyond it (`test_slit_moffat_gradients`).
+
 **As an instrument.** Give the clipped seeing as K and the optics as G. In
 λ, for a slit 0.6 Å wide on the detector, seeing of FWHM 0.4 Å, a source
 0.1 Å off center and optics of σ = 0.06 Å ([`usage.md`](usage.md), A point
@@ -702,25 +797,36 @@ in_slit = LSF(sigma_lambda=0.06,                                    # the optics
               reach=lambda lam: np.full(np.shape(lam), 0.3))        # the slit's half-width
 ```
 
-K's reach is the slit's half-width, whatever the seeing and the offset: the
-kernel is zero beyond the slit. A slit width, seeing and offset given in
-arcseconds become Å through the dispersion, which varies with λ, so
-`transfer` and `reach` may compute them from `lam`. An LSF in λ takes an
+For Moffat seeing of β = 4.765, the transfer function is instead
+`kernels.slit_moffat_transfer(nu, 0.4, 4.765, 0.3, 0.1)`, with the seeing's
+FWHM and β. K's reach is the slit's half-width, whatever the seeing and the
+offset: the kernel is zero beyond the slit. A slit width, seeing and offset
+given in arcseconds become Å through the dispersion, which varies with λ,
+so `transfer` and `reach` may compute them from `lam`. An LSF in λ takes an
 asymmetric K: the banded sums invert its complex transfer function, and an
-off-center slit ⊗ G errs on unit tones by at most 3.2e-11 up to 0.3 cycles
-per grid step (`tests/test_direct.py`, `test_kernel_tones`). An LSF in
-velocity (`sigma_v=`) takes only a symmetric K, so there the source must be
-at the slit's center (`s = 0`). The plans take any product of transfer
-functions, with the mean as `mean=`.
+off-center slit ⊗ G, Gaussian or Moffat, errs on unit tones by at most
+3.2e-11 up to 0.3 cycles per grid step (`tests/test_direct.py`,
+`test_kernel_tones`). An LSF in velocity (`sigma_v=`) takes only a
+symmetric K, so there the source must be at the slit's center (`s = 0`).
+The plans take any product of transfer functions, with the mean as
+`mean=`.
+
+For Moffat seeing, the default 128 nodes must cover the frequencies a plan
+evaluates. A banded plan evaluates K's transfer function no further than
+`ν = 4/(πσ_G)` (Masked fiber, above), where the slit holds `2.5 a/σ_G`
+oscillations, so the default serves while `a ≲ 8σ_G`: here `a = 5σ_G`, 13
+oscillations. An LSF in velocity is evaluated up to the working grid's
+Nyquist frequency, `1/(2h)`, where the slit holds `a/h` oscillations, so the
+default serves while the slit's half-width is at most about 20 grid steps.
+Beyond either, raise `n_nodes` to about four times the oscillations.
 
 **What it leaves out.**
 
-- **Other seeing profiles.** Moffat seeing of index β, summed along the
-  slit, is a Moffat of index `β − ½` with the same scale. Clipped, it has
-  no closed-form transform, and grasp does not yet offer it. A Gaussian is
-  separable in the two directions, so its sum along the slit is the same
-  Gaussian however much of the slit an extraction sums; a Moffat is not, and
-  an extraction shorter than the slit changes its profile.
+- **A shorter extraction, or other seeing profiles.** For Moffat seeing,
+  an extraction shorter than the slit changes the profile, as above. A
+  measured seeing profile, or Moffat seeing summed over part of the slit,
+  can be summed numerically, clipped at the slit's edges, and given as a
+  table (`LSF.from_table`).
 
 - **An extended source.** The light on the slit is then the source's
   profile convolved with the seeing. For a Gaussian source of dispersion
@@ -934,10 +1040,11 @@ With the Gaussian factor G of at least 1.5 grid steps, the banded sums are
 exact for sharp kernels too. On unit tones, the top-hat, rotation,
 macroturbulence, projected circle, fiber LSF, generalized Gaussian and
 Moffat, each convolved with G, err by at most 1.6e-11 up to 0.3 cycles per
-grid step, and an off-center slit, asymmetric, by 3.2e-11; near the Nyquist
-frequency they err by at most 3.2e-6, below the 1.5e-5 of the Gaussian
-alone. Without G, a top-hat 10 grid steps wide, summed at the nodes, errs by
-up to 8.5e-2 (`tests/test_direct.py`, `test_kernel_tones`).
+grid step, and the off-center slits, Gaussian and Moffat, asymmetric, by
+3.2e-11 and 2.6e-11; near the Nyquist frequency they err by at most 3.2e-6,
+below the 1.5e-5 of the Gaussian alone. Without G, a top-hat 10 grid steps
+wide, summed at the nodes, errs by up to 8.5e-2 (`tests/test_direct.py`,
+`test_kernel_tones`).
 
 ## Validation
 
@@ -962,6 +1069,12 @@ up to 8.5e-2 (`tests/test_direct.py`, `test_kernel_tones`).
   limits, the seeing's Gaussian and the slit's top-hat; and its profile's
   support;
 
+- Moffat seeing clipped by a slit against quadrature, its area and mean
+  too, to 2.4e-14; the 2D Moffat summed along the slit, to 7.0e-16; its
+  default 128 nodes against 512, by oscillations across the slit; and its
+  limits: the Gaussian slit as β grows, the unclipped Moffat in a wide slit,
+  and the slit's top-hat;
+
 - sampled kernels against the transforms of their interpolants, including
   an asymmetric one, to 1e-11, and the change in variance each reading
   makes;
@@ -970,7 +1083,8 @@ up to 8.5e-2 (`tests/test_direct.py`, `test_kernel_tones`).
   Gaussian against his AAOmega fit;
 
 - gradients of every width and shape parameter (including ε, h₃, h₄, both
-  widths of the masked fiber, the slit's σ, a and s, and sampled values)
+  widths of the masked fiber, the slit's σ (or FWHM and β), a and s, and
+  sampled values)
   against finite differences, to second order, and finite, zero gradients
   at zero width.
 
@@ -1000,6 +1114,10 @@ and macroturbulence kernels on unresolved features, against the reference.
 
 - Robertson, J. G. 2013, PASA 30, e048; 2017, PASA 34, e035: the projected
   circle and the fiber LSF.
+
+- Trujillo, I. et al. 2001, MNRAS 328, 977
+  ([astro-ph/0109067](https://arxiv.org/abs/astro-ph/0109067)): the Moffat
+  index β ≈ 4.765 that best matches the PSF of atmospheric turbulence.
 
 - van der Marel, R. P. & Franx, M. 1993, ApJ 407, 525; van der Marel, R. P.
   et al. 1994, MNRAS 268, 521 and 271, 99: the Gauss-Hermite series.

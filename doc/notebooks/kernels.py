@@ -3,8 +3,9 @@
 #
 # Figures and numbers for `doc/kernels.md`: every kernel at a common FWHM against
 # the Gaussian of that FWHM; how fast their transfer functions fall; the masked
-# fiber and its top-hat approximation; a point source's seeing clipped by a slit,
-# against the filled slit; and what each reading of a sampled kernel does to it.
+# fiber and its top-hat approximation; a point source's seeing, Gaussian or Moffat,
+# clipped by a slit, against the filled slit; and what each reading of a sampled
+# kernel does to it.
 #
 # Offsets `t` and frequencies `ν` are in units of the common FWHM, and profiles
 # have unit area.
@@ -458,6 +459,111 @@ for see in (0.4, 0.6, 0.8, 1.0, 1.5, 3.0):
     passed = erf(w / 2 / (np.sqrt(2) * sig))
     print(f"{see:15.1f}   {ratio:22.3f}   {passed:12.3f}   "
           f"{float(kernels.slit_mean(sig, w / 2, s_off)) / s_off:18.3f}")
+
+# %% [markdown]
+# ### Moffat seeing
+#
+# Seeing has broader wings than a Gaussian: a Moffat `(1 + r²/α²)^−β`, with
+# β ≈ 4.765 for the PSF of atmospheric turbulence (Trujillo et al. 2001) and smaller
+# β for broader wings. Summed along the slit it is a Moffat of index β − ½. Left: the
+# seeing summed along the slit, unclipped, for Gaussian and Moffat seeing of the same
+# FWHM, 0.6 w, from a source at the slit's center; the dotted lines are the slit's
+# edges. Right: the light each puts through the slit, convolved with the optics'
+# Gaussian of σ = w/10, against the filled slit. Each profile has unit area.
+
+# %%
+from scipy.special import gammaln
+
+BETAS = (4.765, 2.5)
+
+
+def moffat_alpha(fwhm, beta):
+    """The Moffat's scale α for a FWHM."""
+    return fwhm / (2 * np.sqrt(2**(1 / beta) - 1))
+
+
+def moffat_summed(t, fwhm, beta):
+    """Moffat seeing summed along the slit, of unit area: a Moffat of index β − ½."""
+    alpha = moffat_alpha(fwhm, beta)
+    norm = alpha * np.sqrt(np.pi) * np.exp(gammaln(beta - 1) - gammaln(beta - 0.5))
+    return (1 + (t / alpha)**2)**(0.5 - beta) / norm
+
+
+def moffat_slit_optics(nu, w, beta, seeing=SEEING, offset=0.0):
+    """Moffat seeing of FWHM ``seeing`` w through a slit of width w, ⊗ G of σ = SLIT_OPTICS w."""
+    return (kernels.slit_moffat_transfer(nu, seeing * w, beta, w / 2, offset)
+            * kernels.gaussian_transfer(nu, SLIT_OPTICS * w))
+
+
+MOFFAT_CURVES = [("Gaussian seeing", kernels.gaussian_profile(ts, sig_see),
+                  lambda nu: slit_optics(nu, w), COLORS[0])]
+MOFFAT_CURVES += [(f"Moffat seeing, β = {beta}", moffat_summed(ts, SEEING * w, beta),
+                   lambda nu, beta=beta: moffat_slit_optics(nu, w, beta), COLORS[i + 3])
+                  for i, beta in enumerate(BETAS)]
+fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.6), sharey=True)
+for name, summed, transfer, c in MOFFAT_CURVES:
+    axes[0].plot(ts, np.asarray(summed), color=c, lw=1.3, label=name)
+    axes[1].plot(ts, profile_from_transfer(transfer, ts), color=c, lw=1.3)
+axes[1].plot(ts, profile_from_transfer(filled_optics, ts), color=COLORS[2], ls="--", lw=1.3,
+             label="filled slit (arcs, sky)")
+axes[0].set_title("the seeing summed along the slit")
+axes[1].set_title("through the slit, ⊗ the optics' Gaussian, σ = w/10")
+for ax in axes:
+    ax.set_xlabel("t / w")
+    ax.set_xlim(-1.0, 1.0)
+    for edge in (-0.5, 0.5):
+        ax.axvline(edge, color=GRAY, lw=0.6, ls=":")
+axes[0].set_ylabel("K × w")
+axes[0].set_ylim(-0.03, 2.0)
+handles, labels = [], []
+for ax in axes:
+    h, lab = ax.get_legend_handles_labels()
+    handles += h
+    labels += lab
+fig.legend(handles, labels, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.02))
+fig.tight_layout(rect=(0, 0.08, 1, 1))
+save(fig, "slit_moffat.png")
+
+# the same table for Moffat seeing: the light passed is the slit's area of the summed
+# Moffat over its whole area, α √π Γ(β − 1)/Γ(β − ½)
+for beta in BETAS:
+    print(f"Moffat seeing, β = {beta}")
+    print("seeing FWHM / w   LSF FWHM / filled slit's   light passed   mean / s (s = w/4)")
+    for see in (0.4, 0.6, 0.8, 1.0, 1.5, 3.0):
+        point = lambda nu, see=see: moffat_slit_optics(nu, w, beta, seeing=see)
+        ratio = fwhm_symmetric(lambda t: profile_from_transfer(point, t), 1.0) / fwhm_filled
+        alpha = moffat_alpha(see * w, beta)
+        whole = alpha * np.sqrt(np.pi) * np.exp(gammaln(beta - 1) - gammaln(beta - 0.5))
+        passed = float(kernels._slit_moffat_points(see * w, beta, w / 2, 0.0, 128)[2]) / whole
+        mean = float(kernels.slit_moffat_mean(see * w, beta, w / 2, s_off)) / s_off
+        print(f"{see:15.1f}   {ratio:22.3f}   {passed:12.3f}   {mean:18.3f}")
+
+# %% [markdown]
+# ### The Moffat slit's quadrature
+#
+# Gauss-Legendre quadrature on 128 nodes, in t across the slit and in ξ, with
+# t − s = α sinh ξ (`slit_moffat_transfer`), against 512 nodes in ξ, up to 20
+# oscillations across the slit, for Moffat seeing (β = 2.5) from a source w/4 off
+# center. In t, the Moffat's poles at s ± iα lie close to the slit when the seeing
+# is narrow; in ξ they lie at ±iπ/2.
+
+# %%
+def moffat_in_t(nu, fwhm, beta, half_width, offset, n_nodes=128):
+    """The clipped Moffat's transform by Gauss-Legendre in t across the slit, for comparison."""
+    g, wq = np.polynomial.legendre.leggauss(n_nodes)
+    tq = half_width * g
+    k = (1 + ((tq - offset) / moffat_alpha(fwhm, beta))**2)**(0.5 - beta)
+    return (wq * k * np.exp(-2j * np.pi * np.asarray(nu)[:, None] * tq)).sum(1) / np.sum(wq * k)
+
+
+nu_q = np.linspace(0.0, 20 / w, 201)                 # up to 20 oscillations across the slit
+for see in (0.02, 0.1, 0.6):
+    ref = np.asarray(kernels.slit_moffat_transfer(jnp.asarray(nu_q), see * w, 2.5, w / 2, s_off,
+                                                  n_nodes=512))
+    in_xi = np.asarray(kernels.slit_moffat_transfer(jnp.asarray(nu_q), see * w, 2.5, w / 2, s_off))
+    in_t = moffat_in_t(nu_q, see * w, 2.5, w / 2, s_off)
+    print(f"seeing FWHM {see:4g} w: 128 nodes in t miss by {np.max(np.abs(in_t - ref)):.1e}, "
+          f"in ξ by {np.max(np.abs(in_xi - ref)):.1e}")
 
 # %% [markdown]
 # ### Accuracy of the closed form

@@ -2,11 +2,9 @@
 
 ## Kernels
 
-- [ ] Add more kernels: sinc^2, Airy disk, Lorentzian, Voigt, Moffat seeing clipped by slit, projected exponential disk. (Gaussian seeing clipped by a slit is done: `kernels.slit_*`, `doc/kernels.md`.)
+- [ ] Add more kernels: sinc^2, Airy disk, Lorentzian, Voigt, projected exponential disk. (Seeing clipped by a slit, Gaussian and Moffat, is done: `kernels.slit_*`, `kernels.slit_moffat_*`, `doc/kernels.md`.)
 
   - **Why.** grasp's instrumental kernels cover fibers, bare and masked, and measured shapes given as tables. Missing are the two cases that set the LSF of most other spectrographs: a slit that a point source underfills, and no slit at all, where the source's own image on the detector plays the slit's role. The diffraction profiles and the Lorentzian are also standard LSF forms (Robertson 2013, 2017; `doc/references.md`). Each has a closed-form transfer function. The numbers below come from scratch checks (2026-12-29), and are to be re-measured by the tests and `notebooks/kernels.py` when the kernels are built.
-
-  - **Moffat seeing clipped by a slit.** The Gaussian case is built (`kernels.slit_profile`, `slit_transfer`, `slit_mean`; `doc/kernels.md`, Seeing clipped by a slit), with offsets measured from the slit's center. For Moffat seeing of index β and scale α, the profile summed along the slit is a Moffat of index β − ½ with the same α (checked to 1e-14), cut off at the slit's edges and centered on the source. That holds when the extraction sums the whole length of the slit; a shorter extraction changes the profile, as the Moffat is not separable in x and y. Clipped, it has no closed-form transform: integrate by Gauss-Legendre quadrature over the slit, as `masked_fiber_transfer` does, and let the two share a private helper. Its area needs ₂F₁, which JAX lacks (`moffat_profile` takes its normalization from SciPy, so its shape is static), so take the area and the mean by the same quadrature, to keep the seeing's width and β differentiable.
 
   - **sinc² (diffraction by a rectangular pupil).** A grating with N grooves illuminated spreads monochromatic light in order m by its interference function, which near each order is sinc² with first zeros at ±δ, `δ = λ/(mN)` (so R = mN). This is the diffraction pattern of the beam's pupil. For a uniformly illuminated rectangular grating,
 
@@ -67,13 +65,13 @@
 
     So the reach must be set by a tolerance on the light left out, and there is a choice of what to do with that light. One possibility is to drop it, so that the kernel's area is 1 − ε. That is what an extraction aperture does to the far wings, and it can be corrected as an aperture correction is. Another is to truncate the profile at the reach and renormalize it, as for the Moffat. Flux is then conserved, but H is no longer zero above 1/δ (the truncation convolves H with a sinc), so the band limit holds only to about ε. Measured LSFs are tables of finite extent anyway, so in practice the far wings may be better given as a measured table than as the ideal pattern. To decide after measuring both options on the test spectra.
 
-  - **Update.** `grasp.kernels` (profiles, transfer functions, `__all__`), `doc/kernels.md` (a section for each kernel; the slitless case; the reach), `notebooks/kernels.py` (the at-a-glance figures), `doc/references.md` (Olivero & Longbothum 1977; O'Neill 1956 if the annular pupil is added), and tests. The tests should check each H against a numerical transform of its profile, unit area, the Moffat seeing's sum along the slit and its clipped mean, and gradients against finite differences. They should also check the limits: the Moffat slit kernel tends to the top-hat for broad seeing, and the Voigt tends to the Lorentzian and to the Gaussian.
+  - **Update.** `grasp.kernels` (profiles, transfer functions, `__all__`), `doc/kernels.md` (a section for each kernel; the slitless case; the reach), `notebooks/kernels.py` (the at-a-glance figures), `doc/references.md` (Olivero & Longbothum 1977; O'Neill 1956 if the annular pupil is added), and tests. The tests should check each H against a numerical transform of its profile, unit area, and gradients against finite differences. They should also check the limits: the Voigt tends to the Lorentzian and to the Gaussian.
 
 - [ ] Add ability to fit instrumental kernel parameters: seeing, off-center, etc.
 
   - **The limitation.** The instrument is static (PLAN.md D3). An `LSF` or `PRF` holds fixed widths and a K given by a transfer function with no free parameters, fixed when the `Smoother` is built. Only the physical kernels (σ_v, h₃, h₄, v sin i, ε, ζ) and z are traced. But several instrumental parameters change from one observation to the next, and are often fitted, or marginalized over, along with σ_v:
 
-    - the seeing, and the source's offset in the slit (`kernels.slit_transfer`);
+    - the seeing (its σ, or its FWHM and β), and the source's offset in the slit (`kernels.slit_transfer`, `slit_moffat_transfer`);
 
     - a slitless source's scale length and orientation (the projected exponential disk, above);
 
