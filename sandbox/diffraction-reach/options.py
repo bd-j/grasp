@@ -55,19 +55,20 @@ def renorm(f, out, K, h, R):
     return convolve_at(f, k / k.sum(), out)
 
 
-def fold(f, out, H, h, R, delta):
-    """K periodized with period 2R and cut to one period, normalized: what banded sums do today.
+def fold(f, out, H, h, R, band):
+    """K periodized with period 2R and cut to one period, normalized: what banded sums do.
 
     `grasp.direct` inverts K's transfer function by the trapezoid rule in ν
     with step 1/span, span = 2R for a point output, so its weights are
-    Σ_m K(t + 2mR) for |t| ≤ R.
+    Σ_m K(t + 2mR) for |t| ≤ R. H is summed up to ``band``, beyond which it
+    is negligible, in chunks.
     """
     n = int(np.floor(R / h))
     t = np.arange(-n, n + 1) * h
     P = 2 * R
-    jmax = int(np.ceil(P / delta))
-    nu = np.arange(1, jmax + 1) / P
-    kp = (1 + 2 * np.cos(2 * np.pi * np.outer(t, nu)) @ H(nu)) / P
+    kp = np.ones(t.size)
+    for j in np.array_split(np.arange(1, int(np.ceil(P * band)) + 1), max(1, int(P * band) // 512)):
+        kp += 2 * np.cos(2 * np.pi * np.outer(t, j / P)) @ H(j / P)
     return convolve_at(f, kp / kp.sum(), out)
 
 

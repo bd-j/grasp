@@ -163,6 +163,39 @@ def test_gaussian_line_sinc2():
     assert np.max(np.abs(out - truth)) < 1e-8
 
 
+def test_lorentzian_moments():
+    """The Lorentzian's antiderivatives, arctan and log, against quadrature.
+
+    ``∫ K`` and ``∫ t K`` over intervals on either side of zero and across
+    it. Measured: within 1.3e-15.
+    """
+    gamma = 1.3
+    K = lambda t: gamma / (np.pi * (t**2 + gamma**2))
+    for a, b in ((-7.3, -2.1), (-0.4, 0.0), (0.0, 0.25), (-1.9, 3.7), (2.0, 41.0)):
+        m0, m1 = reference._moments(np.array([a, b]), "lorentzian", gamma)
+        assert np.diff(m0)[0] == pytest.approx(quad(K, a, b, epsabs=1e-16)[0], abs=1e-14)
+        assert np.diff(m1)[0] == pytest.approx(quad(lambda t: t * K(t), a, b, epsabs=1e-16)[0],
+                                               abs=1e-14)
+
+
+def test_gaussian_line_lorentzian():
+    """A Gaussian line smoothed by the whole Lorentzian is a Voigt line, against SciPy's ``voigt_profile``.
+
+    As for sinc², the reference smooths the line's residual from the unit
+    continuum, zero well within the cutoff. The truth is
+    ``1 − d σ √(2π) V(x − x₀; σ, γ)``. Measured: within 1.5e-9, the
+    piecewise-linear interpolant's own error.
+    """
+    from scipy.special import voigt_profile
+
+    gamma = 0.4
+    x_out = X_OUT[::10]
+    out = 1 + reference.convolve(X, line_input() - 1, x_out, "lorentzian", gamma, cutoff=15.0)
+    s, d, x0 = LINE["sigma_line"], LINE["depth"], LINE["x0"]
+    truth = 1 - d * s * np.sqrt(2 * np.pi) * voigt_profile(x_out - x0, s, gamma)
+    assert np.max(np.abs(out - truth)) < 1e-8
+
+
 def test_gauss_hermite_shifts_lines():
     """The series maps a straight line to itself shifted by its mean (the reference correlating, by −μ)."""
     f = 2.0 + 0.3 * X

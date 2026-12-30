@@ -24,7 +24,7 @@ has since replaced.
   input beyond it, and the ends wrapping at the FFT's period; the banded
   route uses `K ⊗ G` periodized over its band and normalized. Both keep
   flux, and nothing in the plans changed (`doc/kernels.md`, The reach of
-  the diffraction kernels).
+  kernels with t⁻² wings).
 
 - **Why:** measured on `composite_R3k_prism` (R = 500) and
   `composite_R10k_nir` (R = 2000) against the whole kernel on the whole

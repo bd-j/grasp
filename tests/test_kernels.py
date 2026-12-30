@@ -794,6 +794,88 @@ def test_diffraction_gradients(width):
                 eps=1e-5 * width)
 
 
+def test_lorentzian_profile_is_inverse_transform():
+    """The Lorentzian is the inverse transform of ``exp(−2πγ|ν|)``, and its transfer function is 1 at ν = 0.
+
+    As for the diffraction kernels, the profile's ``t⁻²`` wings make the
+    shared check over a finite support miss ``~2γ/(π support)`` of the
+    light, so the check runs the other way: ``K(t) = 2 ∫₀^∞ H(ν) cos(2πνt)
+    dν``, cut where ``H = e⁻⁴⁰``, by adaptive quadrature with a cosine
+    weight, out to t = 300 γ. Measured: within 4.4e-16 of the peak.
+    """
+    gamma = 1.7
+    t = gamma * np.array([0.0, 0.05, 0.3, 1.0, 2.5, 13.0, 40.0, 300.0])
+    H = lambda nu: float(kernels.lorentzian_transfer(jnp.asarray(nu), gamma))
+    inverse = np.array([2 * quad(H, 0, 40 / (2 * np.pi * gamma), weight="cos", wvar=2 * np.pi * ti,
+                                 limit=2000, epsabs=1e-16, epsrel=1e-13)[0] for ti in t])
+    K = np.asarray(kernels.lorentzian_profile(jnp.asarray(t), gamma))
+    assert np.max(np.abs(K - inverse)) < 1e-14 * K[0]
+    assert float(kernels.lorentzian_transfer(jnp.asarray(0.0), gamma)) == 1.0
+
+
+def test_lorentzian_zero_width_gradients():
+    """At zero width H = 1, with the finite gradient ``dH/dγ = −2π|ν|``: the kink of the ``t⁻²`` wings."""
+    nu = jnp.asarray(np.r_[-NU, NU])
+    assert np.allclose(kernels.lorentzian_transfer(nu, 0.0), 1.0, rtol=0, atol=0)
+    g = jax.jacfwd(lambda w: kernels.lorentzian_transfer(nu, w))(0.0)
+    assert np.allclose(g, -2 * np.pi * np.abs(nu), rtol=1e-14, atol=0)
+
+
+@pytest.mark.parametrize("sigma, gamma", [(1.0, 1e-8), (1.0, 0.01), (1.0, 0.3), (1.0, 1.0),
+                                          (1.0, 3.0), (1.0, 30.0), (1e-3, 1.0)])
+def test_voigt_profile(sigma, gamma):
+    """The Voigt profile against SciPy's ``voigt_profile``, from nearly Gaussian to nearly Lorentzian.
+
+    Out to 50 times the wider of σ and γ, and at 10³ and 10⁵ times it.
+    Measured: within 3.9e-14 of the peak, the Faddeeva function's own
+    accuracy in JAX.
+    """
+    from scipy.special import voigt_profile
+
+    scale = max(sigma, gamma)
+    t = np.concatenate([np.linspace(-50, 50, 20_001), [1e3, 1e5]]) * scale
+    expected = voigt_profile(t, sigma, gamma)
+    K = np.asarray(kernels.voigt_profile(jnp.asarray(t), sigma, gamma))
+    assert np.max(np.abs(K - expected)) < 1e-13 * expected.max()
+
+
+def test_voigt_limits_and_transform():
+    """The Voigt is the Gaussian at γ = 0, the Lorentzian as σ → 0, and the inverse transform of their product.
+
+    Measured: γ = 0 gives `gaussian_profile` to 3.9e-14 of its peak, and
+    σ = 10⁻⁷ γ gives `lorentzian_profile` to 9.9e-15 out to 1000 γ (the two
+    differ by about ``(σ²/2) K″``, 1e-12 of the peak at σ = 10⁻⁶ γ). The
+    inverse transform of ``gaussian_transfer · lorentzian_transfer``
+    matches the profile to 2.7e-15 of its peak.
+    """
+    t = jnp.linspace(-20.0, 20.0, 4001)
+    gauss = kernels.gaussian_profile(t, 0.7)
+    assert np.max(np.abs(kernels.voigt_profile(t, 0.7, 0.0) - gauss)) < 1e-13 * gauss.max()
+    far = jnp.concatenate([jnp.linspace(0.01, 20.0, 2000), jnp.array([100.0, 1000.0])])
+    lorentz = kernels.lorentzian_profile(far, 1.0)
+    assert np.max(np.abs(kernels.voigt_profile(far, 1e-7, 1.0) - lorentz)) < 1e-13 * lorentz.max()
+    sigma, gamma = 0.7, 0.4
+    H = lambda nu: float(kernels.gaussian_transfer(nu, sigma) * kernels.lorentzian_transfer(nu, gamma))
+    for ti in (0.0, 0.3, 1.1, 4.0, 25.0):
+        inverse = 2 * quad(H, 0, 12.0, weight="cos", wvar=2 * np.pi * ti, limit=2000,
+                           epsabs=1e-16, epsrel=1e-13)[0]
+        assert float(kernels.voigt_profile(jnp.asarray(ti), sigma, gamma)) == pytest.approx(
+            inverse, abs=1e-14)
+
+
+@pytest.mark.parametrize("width", [0.3, 3.0])
+def test_lorentzian_voigt_gradients(width):
+    """Autodiff matches finite differences: the Lorentzian in γ, the Voigt in σ and γ (γ = 0 too)."""
+    nu = jnp.asarray(NU)
+    t = width * (jnp.linspace(0.0, 9.0, 10) + 0.37)
+    check_grads(lambda g: kernels.lorentzian_transfer(nu, g), (width,), order=2)
+    check_grads(lambda g: kernels.lorentzian_profile(t, g), (width,), order=2, eps=1e-5 * width)
+    check_grads(lambda s, g: kernels.voigt_profile(t, s, g), (width, 0.6 * width), order=2,
+                eps=1e-5 * width)
+    check_grads(lambda g: kernels.voigt_profile(t, width, g), (0.0,), order=1, modes=["fwd"],
+                eps=1e-5 * width)
+
+
 def test_moffat_profile():
     """The truncated Moffat has unit area and matches the independent NumPy version."""
     from analytic import moffat_profile as moffat_np

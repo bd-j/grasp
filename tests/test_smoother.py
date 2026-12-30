@@ -199,46 +199,67 @@ def test_constant_R_two_kernels(name, R):
     assert np.max(np.abs(velocity / in_lambda - 1)) > 1e-5
 
 
-def diffraction_np(name, delta):
-    """The diffraction kernels' profile and transfer function in NumPy and SciPy, apart from `grasp.kernels`."""
-    from scipy.special import struve
+def wings_np(name, width, sigma_g=0.0):
+    """A kernel with ``t⁻²`` wings, ⊗ a Gaussian of ``sigma_g``: profile and transfer in NumPy and SciPy.
+
+    The sinc² or projected Airy pattern of first zero δ = ``width``, or the
+    Lorentzian of half-width γ = ``width``, apart from `grasp.kernels`. A
+    Gaussian, given only with the Lorentzian, makes the Voigt profile.
+    """
+    from scipy.special import struve, voigt_profile
 
     def profile(t):
         if name == "sinc2":
-            return np.sinc(t / delta)**2 / delta
+            return np.sinc(t / width)**2 / width
+        if name == "lorentzian":
+            return (voigt_profile(t, sigma_g, width) if sigma_g > 0
+                    else width / (np.pi * (t**2 + width**2)))
         a = np.maximum(np.abs(t), 1e-100)
-        return np.where(np.abs(t) > 0, delta * struve(1, 2 * np.pi * a / delta) / (np.pi**2 * a**2),
-                        8 / (3 * np.pi * delta))
+        return np.where(np.abs(t) > 0, width * struve(1, 2 * np.pi * a / width) / (np.pi**2 * a**2),
+                        8 / (3 * np.pi * width))
 
     def transfer(nu):
-        q = np.minimum(np.abs(nu) * delta, 1.0)
-        if name == "sinc2":
-            return 1 - q
-        return 2 / np.pi * (np.arccos(q) - q * np.sqrt(1 - q**2))
+        q = np.minimum(np.abs(nu) * width, 1.0)
+        match name:
+            case "sinc2":
+                H = 1 - q
+            case "projected_airy":
+                H = 2 / np.pi * (np.arccos(q) - q * np.sqrt(1 - q**2))
+            case "lorentzian":
+                H = np.exp(-2 * np.pi * width * np.abs(nu))
+        return H * np.exp(-2 * (np.pi * sigma_g * nu)**2)
 
     return profile, transfer
 
 
-@pytest.mark.parametrize("name", ["sinc2", "projected_airy"])
-def test_diffraction_lsf_in_velocity(name):
-    """A diffraction kernel as an LSF in velocity with no Gaussian: H whole, applied exactly.
+@pytest.mark.parametrize("name, width, sigma_g", [("sinc2", 200.0, 0.0),
+                                                  ("projected_airy", 200.0, 0.0),
+                                                  ("lorentzian", 100.0, 0.0),
+                                                  ("lorentzian", 100.0, 30.0)])
+def test_wings_lsf_in_velocity(name, width, sigma_g):
+    """A kernel with ``t⁻²`` wings as an LSF in velocity: H whole, applied exactly.
 
-    ``LSF(sigma_v=0, transfer=K, reach=R)``, with K the sinc² or the
-    projected Airy pattern of δ = 200 km/s and R = 50 δ, on five Gaussian
-    lines (σ = 20 km/s) on a continuum straight in ln λ, sampled every
-    10 km/s and read as band-limited. The FFT route applies H whole to its
-    window, the outputs ± R and the reading's margin: the straight line
-    through the window's ends stands for the input beyond it (here the
-    continuum), and the window's ends wrap onto each other at the FFT's
-    period P (doc/kernels.md, The reach of the diffraction kernels). The
-    truth is the continuum less the lines smoothed by K periodized at P,
-    ``(1/P) Σ_j H(j/P) exp(2πijt/P)``, a finite sum since H is band-limited:
-    measured within 1.9e-13 (sinc²) and 1.5e-13 (Airy) of the continuum, the
-    output interpolation's own error. Smoothed by K itself, by direct sums,
-    the lines differ by 2.4e-6 and 2.2e-6: the wraparound, about the lines'
-    area times K at the wrapped distance, at least 2R.
+    ``LSF(sigma_v=σ_G, transfer=K, reach=R)``, with K the sinc² or the
+    projected Airy pattern of δ = 200 km/s, with no Gaussian, or the
+    Lorentzian of γ = 100 km/s, bare and under σ_G = 30 km/s (a Voigt), and
+    R = 10⁴ km/s, on five Gaussian lines (σ = 20 km/s) on a continuum
+    straight in ln λ, sampled every 10 km/s and read as band-limited. The
+    FFT route applies H whole to its window, the outputs ± R and the
+    reading's margin: the straight line through the window's ends stands for
+    the input beyond it (here the continuum), and the window's ends wrap
+    onto each other at the FFT's period P (doc/kernels.md, The reach of
+    kernels with t⁻² wings). The truth is the continuum less the lines
+    smoothed by the kernel periodized at P, ``(1/P) Σ_j H(j/P)
+    exp(2πijt/P)``, summed up to the working grid's Nyquist frequency, as
+    the FFT does (the diffraction kernels' H is zero beyond 1/δ, and the
+    Lorentzian's is 2.3e-14 there): measured within 1.9e-13 (sinc²),
+    1.5e-13 (Airy), 9.6e-14 (Lorentzian) and 7.9e-14 (Voigt) of the
+    continuum, the output interpolation's own error. Smoothed by the kernel
+    itself, by direct sums, the lines differ by 2.4e-6, 2.2e-6, 5.5e-6 and
+    5.5e-6: the wraparound, about the lines' area times the kernel at the
+    wrapped distance, at least 2R.
     """
-    h, delta = 10.0, 200.0
+    h, reach = 10.0, 1e4
     wave = np.exp(np.log(4500.0) + h / CKMS * np.arange(11025))
     x = CKMS * np.log(wave)
     continuum = lambda lam: 1.2 - 1.5 * np.log(lam / 5500.0)
@@ -246,21 +267,23 @@ def test_diffraction_lsf_in_velocity(name):
     depths = np.array([0.1, 0.6, 0.3, 0.45, 0.2])
     lines = sum(d * np.exp(-0.5 * (CKMS * np.log(wave / c) / 20.0)**2)
                 for c, d in zip(centers, depths))
-    transfer = dict(sinc2=kernels.sinc2_transfer,
-                    projected_airy=kernels.projected_airy_transfer)[name]
-    lsf = LSF(sigma_v=0.0, transfer=lambda nu: transfer(nu, delta), reach=50 * delta)
+    transfer = dict(sinc2=kernels.sinc2_transfer, projected_airy=kernels.projected_airy_transfer,
+                    lorentzian=kernels.lorentzian_transfer)[name]
+    lsf = LSF(sigma_v=sigma_g, transfer=lambda nu: transfer(nu, width), reach=reach)
     out_wave = wave[(wave > 5300.0) & (wave < 5700.0)][::5]
     smoother = Smoother(Samples(wave), Samples(out_wave), lsf=lsf)
     out = np.asarray(smoother(jnp.asarray(continuum(wave) - lines)))
 
-    # the lines' residual smoothed by K periodized at the FFT's period, and by K itself
-    profile, transfer_np = diffraction_np(name, delta)
-    period = smoother.plan.plan.n * smoother.plan.plan.dx
+    # the lines' residual smoothed by the kernel periodized at the FFT's period, and by itself
+    profile, transfer_np = wings_np(name, width, sigma_g)
+    fft = smoother.plan.plan
+    period = fft.n * fft.dx
     keep = lines > 1e-17
     t = CKMS * np.log(out_wave)[:, None] - x[None, keep]
-    j = np.arange(1, int(period / delta) + 1)
-    periodic = (1 + 2 * np.cos(2 * np.pi * t[..., None] * j / period) @ transfer_np(j / period)) / period
-    wrapped = continuum(out_wave) - h * periodic @ lines[keep]
+    periodic = np.full(t.shape, 1.0)
+    for j in np.array_split(np.arange(1, fft.n // 2), 32):
+        periodic += 2 * np.cos(2 * np.pi * t[..., None] * j / period) @ transfer_np(j / period)
+    wrapped = continuum(out_wave) - h * (periodic / period) @ lines[keep]
     whole = continuum(out_wave) - h * profile(t) @ lines[keep]
     assert np.max(np.abs(out - wrapped)) < 1e-12
     assert 1e-6 < np.max(np.abs(out - whole)) < 1e-5

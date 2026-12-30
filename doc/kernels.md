@@ -37,8 +37,9 @@ as samples. The figures, and the numbers not checked by a test, are made by
   and shape parameters (all but the Moffat's, whose normalization is
   computed with SciPy and so is static). The Gaussian, Gauss-Hermite, top-hat, rotation and
   macroturbulence transfer functions are also finite at zero width, where
-  `H = 1` and the gradient is zero. The diffraction kernels' are 1 there
-  too, but their gradient is not zero (Diffraction, below).
+  `H = 1` and the gradient is zero. The diffraction kernels' and the
+  Lorentzian's are 1 there too, but their gradient is not zero
+  (Diffraction, and Lorentzian and Voigt, below).
 
 - Kernels that share a coordinate combine by multiplying their transfer
   functions, so one FFT applies them all.
@@ -72,7 +73,13 @@ input's own resolution is subtracted from G in quadrature, which is exact
 for Gaussians and for nothing else; and in λ, the banded sums that apply the
 instrument are exact only for a kernel smoothed by a Gaussian of at least
 1.5 grid steps ([`lsf_and_prf.md`](lsf_and_prf.md), Banded sums). The
-fiber LSF below is an example.
+fiber LSF below is an example. G also stands for the blurs of a real
+instrument that no closed-form K describes: optical aberrations, defocus,
+flexure during an exposure, the detector's charge diffusion. Each is small,
+and several convolved together tend toward a Gaussian, so one G, of their
+combined dispersion, absorbs them. A blur large or lopsided enough to change
+the LSF's shape, rather than only widen it, is better measured and given
+as a table (`LSF.from_table`).
 
 **Any product of transfer functions, through the plans.** The plans
 underneath the `Smoother` (`grasp.fft.FFTPlan`, `grasp.pixels.PixelPlan`,
@@ -84,6 +91,36 @@ subtract an input's resolution from such kernels; the `Smoother` does that
 for its own.
 
 ## At a glance
+
+Every kernel in `grasp.kernels`, with its parameters, what it stands for
+and how it is given to grasp, how its transfer function is computed, and
+the far wings of its profile and of its transfer function. The reach is the
+half-width a plan reads out to (the `reach=` of an LSF or a PRF; for the
+named kernels, the `Smoother` sets it from the bounds). A kernel's
+transform falls as fast as its profile is smooth: a step at an edge gives
+`ν⁻¹`, an infinite slope `ν^(−3/2)`, a kink or a cusp `ν⁻²`, and `t⁻²`
+wings a kink in H at `ν = 0` (Which kernels are band-limited, below).
+
+| Kernel (functions) | Parameters | Role, and how it is given | Transfer function | Band-limited | Extent (reach) | Wings of K(t) | \|H(ν)\| at high ν |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Gaussian (`gaussian_*`) | σ | physical (σ_v, named) and instrumental (G of an LSF or PRF) | closed form | no | infinite (8σ) | `exp(−t²/2σ²)` | `exp(−2π²σ²ν²)` |
+| Gauss-Hermite series (`gauss_hermite_*`) | σ, h₃, h₄ | physical, an LOSVD (named); asymmetric for h₃ ≠ 0 | closed form, complex | no | infinite (8σ, plus its mean) | Gaussian × polynomial; may be negative | Gaussian × polynomial |
+| Rotation (`rotation_*`) | v sin i, ε | physical (named) | closed form, with J₁ | no | v sin i | zero beyond v sin i | `ν^(−3/2)`; `ν⁻²` at ε = 1 |
+| Macroturbulence (`macroturbulence_*`) | ζ | physical (named) | closed form | no | infinite (8ζ/√2) | `ζ exp(−t²/ζ²)/(√π t²)` | `ν⁻²` (a cusp) |
+| Top-hat (`tophat_*`) | full width | instrumental: a pixel, a filled slit (K) | closed form | no | width/2 | zero beyond | `ν⁻¹` |
+| Projected circle (`projected_circle_*`) | radius r | instrumental: a fiber's image (K) | closed form, with J₁ | no | r | zero beyond | `ν^(−3/2)` |
+| Fiber LSF (`fiber_transfer`) | FWHM | instrumental: the circle ⊗ the Gaussian of least FWHM | closed form; no profile | no | infinite: as an LSF, the circle is K (r) and the Gaussian G | Gaussian | Gaussian × `ν^(−3/2)` |
+| Masked fiber (`masked_fiber_*`) | r, mask half-width a | instrumental (K) | quadrature (Gauss-Legendre) | no | min(a, r) | zero beyond | `ν⁻¹` for a < r; `ν^(−3/2)` for a ≥ r |
+| Seeing clipped by a slit (`slit_*`) | seeing σ, slit half-width a, offset s | instrumental (K); asymmetric for s ≠ 0 | closed form, with the Faddeeva function; complex | no | a | zero beyond | `ν⁻¹` |
+| Moffat seeing in a slit (`slit_moffat_*`) | seeing FWHM, β, a, s | instrumental (K); asymmetric for s ≠ 0 | quadrature (Gauss-Legendre in ξ) | no | a | zero beyond | `ν⁻¹` |
+| Projected exponential disk (`exponential_disk_*`) | scale length h | the source, slitless (K) | closed form; profile by quadrature | no | infinite (36 h) | `√\|t\| exp(−\|t\|/h)` | `ν⁻³` |
+| sinc² (`sinc2_*`) | first zero δ | instrumental: diffraction, a rectangular pupil (K) | closed form | yes, zero above 1/δ | infinite (the user's choice) | `δ/(2π² t²)`, on average | `1 − νδ`, linear to zero at 1/δ |
+| Projected Airy pattern (`projected_airy_*`) | δ | instrumental: diffraction, a circular pupil (K) | closed form; profile by quadrature and an asymptotic form | yes, zero above 1/δ | infinite (the user's choice) | `2δ/(π³ t²)`, on average | `∝ (1 − νδ)^(3/2)` near 1/δ, zero above |
+| Lorentzian (`lorentzian_*`) | half-width γ | instrumental: a Fabry-Pérot (K); also natural and pressure broadening | closed form | no | infinite (the user's choice) | `γ/(π t²)` | `exp(−2πγ\|ν\|)` |
+| Voigt (`voigt_profile`) | σ, γ | the Lorentzian as K ⊗ the Gaussian as G | the product of theirs; no function | no | infinite (the user's choice) | `γ/(π t²)` | `exp(−2πγ\|ν\| − 2π²σ²ν²)` |
+| Generalized Gaussian (`generalized_gaussian_profile`) | FWHM, β | instrumental: measured LSF shapes | none: sampled | no | infinite (the samples' extent) | `exp(−\|t/α\|^β)` | `ν^−(1+β)`, unless β is even |
+| Moffat, truncated (`moffat_profile`) | FWHM, β, cutoff | instrumental: scattered light, NGSL's LSF | none: sampled | no | cutoff | `\|t\|^(−2β)`, then zero | `ν⁻¹` (a small step at the cutoff) |
+| Sampled (`sampled_transfer`) | the samples, their spacing Δt, a reading | any kernel given as values | exact for the reading | for the band-limited readings, above `1/(2Δt)` | the samples' extent | set by the samples | set by the reading: `ν⁻²` for `"linear"` |
 
 ![Each kernel's profile at a common FWHM against the Gaussian of that FWHM,
 in four groups](figures/kernels.png)
@@ -101,9 +138,11 @@ is compared with it in Seeing clipped by a slit, below). Bottom row: a
 slitless source's kernel, the projected exponential disk; and two measured
 LSF shapes with no closed-form transfer function, used as samples:
 Robertson's (2017) fit to AAOmega's LSF, and NGSL's Moffat, truncated at
-11.6 FWHM. Fourth row: the diffraction kernels, sinc² (a rectangular pupil)
-and the projected Airy pattern (a circular pupil), whose transfer functions
-are zero above a frequency.*
+11.6 FWHM. Fourth row: the kernels whose wings fall as `t⁻²`: the
+diffraction kernels, sinc² (a rectangular pupil) and the projected Airy
+pattern (a circular pupil), whose transfer functions are zero above a
+frequency; the Lorentzian; and the Voigt profile, a Lorentzian convolved
+with a Gaussian, here of equal FWHM.*
 
 ![The upper envelopes of the transfer functions of the physical and the
 instrumental kernels, against frequency](figures/kernels_transfer.png)
@@ -115,7 +154,8 @@ Gauss-Hermite series it is that of `|H|`. The Gaussian of the same FWHM is
 dashed in both panels. Left: the physical kernels. Right: the instrumental
 kernels. The labels at right give the asymptotic power laws. The diffraction
 kernels' transfer functions fall to zero at a finite frequency, off these
-log axes; they are shown in Diffraction, below.*
+log axes; they, the Lorentzian's and the Voigt's are shown in their own
+sections, below.*
 
 The envelope bounds what a working grid drops above its Nyquist frequency.
 A kernel whose transform is cut there while still large "rings": the
@@ -136,10 +176,11 @@ kinds of shape:
   broader wings than the Gaussian, and its transform falls as `ν⁻²`.
 
 - **Heavy wings:** the Moffat, whose wings fall as a power law out to its
-  truncation, and the diffraction kernels, whose wings fall as `t⁻²`
-  without end. Their transforms vanish above a frequency, so they do not
-  ring, but the light in their wings sets their reach (The reach of the
-  diffraction kernels, below).
+  truncation, and the diffraction kernels, the Lorentzian and the Voigt
+  profile, whose wings fall as `t⁻²` without end. The diffraction kernels'
+  transforms vanish above a frequency and the Lorentzian's falls
+  exponentially, so none of them rings much, but the light in their wings
+  sets their reach (The reach of kernels with t⁻² wings, below).
 
 **Which kernels are band-limited.** Two of the kernels with a closed form
 are band-limited: sinc² and the projected Airy pattern, whose transfer
@@ -173,6 +214,12 @@ from kernel to kernel is how fast it falls:
 - **The diffraction kernels** are band-limited, and so extend to infinity:
   a band-limited function cannot be zero over an interval. Their wings
   fall as `t⁻²`, which is the kink of H at `ν = 0`.
+
+- **The Lorentzian** extends to infinity too, with the same `t⁻²` wings
+  and the same kink at `ν = 0`. It is smooth everywhere on the real line,
+  and its transform falls exponentially, as `exp(−2πγ|ν|)`, but is never
+  zero. The Voigt profile's falls as the faster of that and its
+  Gaussian's.
 
 - **The generalized Gaussian** is the Gaussian at β = 2. For β not an even
   integer, `|t|^β` is not smooth at the center, and the transform falls as
@@ -1096,10 +1143,10 @@ airy = LSF(sigma_lambda=4.0,                                      # the blur, Å
 ```
 
 The reach sets how much of the input each output reads, and is the user's
-choice (The reach of the diffraction kernels, below). In the banded sums
+choice (The reach of kernels with t⁻² wings, below). In the banded sums
 the diffraction kernels ⊗ G, of FWHM 10 grid steps under G of σ = 1.5
 steps, err on unit tones by at most 3.6e-5 of their amplitude at a reach of
-100 FWHM (`tests/test_direct.py`, `test_diffraction_banded`).
+100 FWHM (`tests/test_direct.py`, `test_wings_banded`).
 
 **What they leave out.**
 
@@ -1116,18 +1163,122 @@ steps, err on unit tones by at most 3.6e-5 of their amplitude at a reach of
   changes the profile and gives it an area below 1, the aperture
   correction. Such a profile is a table too.
 
-### The reach of the diffraction kernels
+### Lorentzian and Voigt
+
+```text
+K(t) = (γ/π) / (t² + γ²),      H(ν) = exp(−2πγ|ν|),
+```
+
+where γ is the half-width at half maximum, so the FWHM is 2γ. As an
+instrument, the Lorentzian is a Fabry-Pérot's transmission near each
+order, in the limit of high finesse; it may also stand for the scattered
+light in the wings of gratings and optics, though that has not been
+checked against a measured LSF. In a star it is the natural and pressure
+broadening of a line. The kernel is `lorentzian_profile(t, gamma)` and
+`lorentzian_transfer(nu, gamma)`; it is symmetric, so its mean is 0.
+
+The **Voigt profile** is the Lorentzian convolved with a Gaussian of
+dispersion σ:
+
+```text
+K(t) = Re w(z) / (σ √(2π)),   z = (t + iγ) / (σ√2),
+H(ν) = exp(−2πγ|ν| − 2π²σ²ν²),
+```
+
+where w is the Faddeeva function. It is `voigt_profile(t, sigma, gamma)`,
+which takes w from `jax.scipy.special.wofz`. Its transfer function is
+`gaussian_transfer(nu, sigma) * lorentzian_transfer(nu, gamma)`, and in
+grasp it needs no function of its own: an LSF already splits its kernel
+into a K and a Gaussian G, so a Voigt LSF is the Lorentzian as K and the
+Gaussian as G, and the input's resolution is removed from G.
+
+![The Lorentzian and the Voigt profile at a common FWHM, against the
+Gaussian, on log axes](figures/lorentzian.png)
+
+*The Lorentzian (blue) and the Voigt profile with Lorentzian and Gaussian
+parts of equal FWHM (orange), at a common FWHM, against the Gaussian of
+that FWHM (dashed). Left: the profiles, of unit area, on a log axis, where
+the `t⁻²` wings show. Right: the transfer functions, also on a log axis,
+where the Lorentzian's `exp(−2πγ|ν|)` is a straight line; the Voigt's
+bends toward the Gaussian's at high frequency.*
+
+- **The Voigt's width.** Its FWHM is close to
+  `f_V ≈ 0.5346 f_L + √(0.2166 f_L² + f_G²)`, with `f_L = 2γ` and
+  `f_G = 2.3548 σ` (Olivero & Longbothum 1977): within 2.4e-4 of the exact
+  FWHM for every `f_L/f_G` from 10⁻³ to 10³ (the notebook).
+
+- **The wings** fall as `γ/(π t²)`, so the light beyond a reach R on both
+  sides is `1 − (2/π) arctan(R/γ)`, about `2γ/(πR)`, or 0.318 divided by
+  R/FWHM: 2.8 times the sinc²'s (the notebook).
+
+  | R / FWHM | 3 | 10 | 30 | 100 | 300 | 1000 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Lorentzian | 1.1e-1 | 3.2e-2 | 1.1e-2 | 3.2e-3 | 1.1e-3 | 3.2e-4 |
+
+  Its variance is infinite, as the diffraction kernels' is, and its reach
+  is handled in the same way (The reach of kernels with t⁻² wings, below).
+  A Voigt's wings are the Lorentzian's: the Gaussian does not change them.
+
+- **Not band-limited, but hardly ringing.** H falls exponentially, so a
+  working grid that cuts it off at its Nyquist frequency drops
+  `exp(−πγ/Δx)` there, for a grid step Δx. On a one-sample dip read as
+  straight lines, on grasp's working grid 4 times finer than the samples, a
+  bare Lorentzian errs by 3.0e-4 at γ = 0.25 sample, 6.6e-6 at 0.5 and
+  4.1e-9 at 1 (the notebook, against the dip smoothed exactly). It behaves
+  like the Gaussian, not like the kernels with sharp edges
+  ([`methods.md`](methods.md), Ringing). Band-limited readings lose nothing
+  at any width.
+
+- **Checks.** As for the diffraction kernels, the profile is checked
+  against the inverse transform of H, cut where `H = e⁻⁴⁰`: to 4.4e-16 of
+  the peak out to 300γ (`test_lorentzian_profile_is_inverse_transform`).
+  The Voigt profile matches SciPy's `voigt_profile` to 3.9e-14 of its peak,
+  from nearly Gaussian to nearly Lorentzian (`test_voigt_profile`); it is
+  the Gaussian at γ = 0, to 3.9e-14, the Lorentzian as σ → 0, and the
+  inverse transform of the product of the two transfer functions, to
+  2.7e-15 (`test_voigt_limits_and_transform`).
+
+- **Gradients.** The Lorentzian is differentiable in γ, and the Voigt
+  profile in σ and γ, including γ = 0 (`test_lorentzian_voigt_gradients`).
+  At γ = 0, `H = 1`, but `dH/dγ = −2π|ν|`, not zero: the kink of the `t⁻²`
+  wings (`test_lorentzian_zero_width_gradients`).
+
+**As an instrument.** Give the Lorentzian as K. In velocity, with a
+Gaussian G the LSF is a Voigt profile, here a Lorentzian of FWHM 200 km/s
+under a Gaussian of 30 km/s:
+
+```python
+voigt = LSF(sigma_v=30.0,                                       # the Gaussian part, km/s
+            transfer=lambda nu: kernels.lorentzian_transfer(nu, 100.0),   # γ, km/s
+            reach=100 * 200.0)                                   # 100 FWHM of the Lorentzian
+```
+
+`sigma_v = 0` gives the bare Lorentzian, for an input with no resolution of
+its own. In λ the LSF needs a G of at least `MIN_SIGMA` grid steps, as any
+K does ([`lsf_and_prf.md`](lsf_and_prf.md)). Through the FFT route the
+Lorentzian, bare or under G, matches the lines it smooths to 9.6e-14 of
+the continuum, and in the banded sums it errs on unit tones by at most
+9.0e-5 at a reach of 100 FWHM: the same 0.029 of the light beyond the band
+as the diffraction kernels (`tests/test_smoother.py`,
+`test_wings_lsf_in_velocity`; `tests/test_direct.py`, `test_wings_banded`).
+The reference has the Lorentzian too, by its antiderivatives, `arctan` and
+`log`, over a finite cutoff (`tests/test_reference.py`,
+`test_gaussian_line_lorentzian`, which smooths a Gaussian line into a Voigt
+line).
+
+### The reach of kernels with t⁻² wings
 
 A plan reads the input out to a reach beyond each output. For the other
 kernels the reach is where the kernel ends (the slit's half-width, v sin i),
 or where the light beyond it is negligible: 8σ for the Gaussian, and 36 h
 for the exponential disk, beyond which 1.1e-15 of the light lies. The
-diffraction kernels' wings fall as `t⁻²`, so the light beyond a reach R
-falls only as `1/R`: leaving out 1e-3 takes 114 FWHM (sinc²) or 129 FWHM
-(the projected Airy pattern), and 1e-6 more than 10⁵ FWHM. A Gaussian G does not help, since `K ⊗ G` has the same
-wings. So the reach must be set by a tolerance, and something must be done
-with the light beyond it. The same holds for any kernel with `t⁻²` wings,
-such as the Lorentzian.
+wings of the diffraction kernels and of the Lorentzian fall as `t⁻²`, so
+the light beyond a reach R falls only as `1/R`: leaving out 1e-3 takes 114
+FWHM (sinc²), 129 FWHM (the projected Airy pattern) or 318 FWHM (the
+Lorentzian), and 1e-6 more than 10⁵ FWHM. A Gaussian G does not help,
+since `K ⊗ G` has the same wings: the Voigt profile's are the
+Lorentzian's. So the reach must be set by a tolerance, and something must
+be done with the light beyond it.
 
 grasp keeps H whole. The transfer functions are the ideal, band-limited
 ones, and the reach sets only how much of the input each output reads.
@@ -1143,7 +1294,7 @@ What becomes of the light beyond the reach depends on the route:
   kernel keeps its unit area and its band limit. On Gaussian lines on a
   straight continuum, the plan matches this description to 1.9e-13 of the
   continuum, and the wraparound alone is 2.4e-6 at a reach of 50δ
-  (`tests/test_smoother.py`, `test_diffraction_lsf_in_velocity`).
+  (`tests/test_smoother.py`, `test_wings_lsf_in_velocity`).
 
 - **The banded route** (an LSF or a PRF in λ) sums each output over the
   grid nodes within its band, the reach plus 8σ_G on each side. It finds
@@ -1151,7 +1302,7 @@ What becomes of the light beyond the reach depends on the route:
   band's width, so its weights are `K ⊗ G` periodized at that width, taken
   over one period, and (output-centered) normalized: the light beyond the
   band is folded back into it, and flux is kept. The weights match that
-  form to 5.8e-15 of their largest (`test_diffraction_banded`).
+  form to 5.8e-15 of their largest (`test_wings_banded`).
 
 **Why this choice.** Two others were measured first: to drop the light
 beyond the reach, so that the kernel's area is 1 − ε, as an aperture drops
@@ -1174,7 +1325,11 @@ removed (the raw error in parentheses), for sinc²
 | R = 2000, 100 FWHM | 1.0e-4 (1.3e-3) | 1.0e-4 (1.4e-4) | 5.7e-6 (6.0e-5) | 2.6e-6 (5.8e-5) |
 
 The projected Airy pattern's errors are within a factor of 1.6 of these.
-Several things follow. First, dropping the light is the renormalized kernel
+The Lorentzian's, at the same FWHM, are 1.4–2.9 times larger after the
+polynomial, as its wings hold 2.8 times the light, and rank the options in
+the same order: at 30 and 100 FWHM, 4.9e-6 to 7.4e-5 for the FFT route and
+1.6e-5 to 3.7e-4 for the banded one, against 1.9e-4 to 1.0e-3 for the
+other two (the same script). Several things follow. First, dropping the light is the renormalized kernel
 times `1 − ε`, so the two agree once any normalization is fitted, and
 without one the dropped light is itself the error, ε. Second, the raw errors of
 every option stop falling beyond about 30 FWHM. With an infinite variance,
@@ -1446,6 +1601,11 @@ at most 3.2e-6, below the 1.5e-5 of the Gaussian alone. Without G, a top-hat
   Airy profile against SciPy's Struve function, to 4.1e-15; their FWHM;
   and their finite gradients at zero width, `−|ν|` and `−4|ν|/π`;
 
+- the Lorentzian against the inverse transform of its transfer function,
+  to 4.4e-16, and its gradient at zero width, `−2π|ν|`; the Voigt profile
+  against SciPy's, to 3.9e-14, and its limits, the Gaussian and the
+  Lorentzian;
+
 - sampled kernels against the transforms of their interpolants, including
   an asymmetric one, to 1e-11, and the change in variance each reading
   makes;
@@ -1455,7 +1615,8 @@ at most 3.2e-6, below the 1.5e-5 of the Gaussian alone. Without G, a top-hat
 
 - gradients of every width and shape parameter (including ε, h₃, h₄, both
   widths of the masked fiber, the slit's σ (or FWHM and β), a and s, the
-  disk's scale length, the diffraction kernels' δ, and sampled values)
+  disk's scale length, the diffraction kernels' δ, the Lorentzian's γ, the
+  Voigt's σ and γ, and sampled values)
   against finite differences, to second order, and finite, zero gradients
   at zero width.
 
@@ -1467,9 +1628,10 @@ the slit, centered and off center (3.5e-13); and the bare top-hat, rotation
 and macroturbulence kernels on unresolved features, against the reference.
 [`tests/test_smoother.py`](../tests/test_smoother.py) and
 [`tests/test_direct.py`](../tests/test_direct.py) check the diffraction
-kernels through the FFT and banded routes (The reach of the diffraction
-kernels, above), and [`tests/test_reference.py`](../tests/test_reference.py)
-the reference's sinc², by its antiderivatives.
+kernels and the Lorentzian through the FFT and banded routes (The reach of
+kernels with t⁻² wings, above), and
+[`tests/test_reference.py`](../tests/test_reference.py) the reference's
+sinc² and Lorentzian, by their antiderivatives.
 
 ## References
 
@@ -1487,6 +1649,9 @@ the reference's sinc², by its antiderivatives.
 
 - Rix, H.-W. & White, S. D. M. 1992, MNRAS 254, 389; Rix, H.-W. et al.
   1997, ApJ 488, 702: LOSVD families, and why the series has no h₁ or h₂.
+
+- Olivero, J. J. & Longbothum, R. L. 1977, JQSRT 17, 233: an approximation
+  to the Voigt profile's FWHM.
 
 - O'Neill, E. L. 1956, JOSA 46, 285: the transfer function of an annular
   pupil (not built).

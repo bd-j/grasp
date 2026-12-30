@@ -160,10 +160,11 @@ to a length with no prime factor above 7, and adds the line back after
 smoothing. Neither wraparound nor the seam then reaches the outputs, which
 lie at least the reach inside the window; a plan refuses an input that does
 not cover that, at every z in its range. The exception is a kernel whose
-wings fall as `t⁻²`, such as the diffraction kernels: some of their light
-lies beyond any reach, and there the line through the window's ends stands
-in for the input beyond the window, and the ends wrap onto each other
-([`kernels.md`](kernels.md), The reach of the diffraction kernels).
+wings fall as `t⁻²`, such as the diffraction kernels and the Lorentzian:
+some of their light lies beyond any reach, and there the line through the
+window's ends stands in for the input beyond the window, and the ends wrap
+onto each other ([`kernels.md`](kernels.md), The reach of kernels with t⁻²
+wings).
 
 A kernel of unit area and mean `μ = ∫ t K(t) dt` maps the line `a + b x` to
 `a + b (x − μ)`, so the line is restored shifted by the kernels' mean, which
@@ -289,6 +290,11 @@ test_unresolved_features, bounds them):
 | rotation, v sin i = w, ε = 0.6 | 1.8e-4 (1), 4.0e-5 (2.5), 4.6e-6 (10), 1.1e-6 (25) |
 | macroturbulence, ζ = w | 2.5e-4 (1), 4.5e-5 (2.5), 1.7e-6 (10), 2.4e-7 (25) |
 | Gaussian, σ = w, for comparison | 1.1e-5 (0.25), 3.5e-12 (0.5), 1.9e-12 (1), 9.2e-13 (2) |
+
+A bare Lorentzian, whose transform falls exponentially as `exp(−2πγ|ν|)`,
+errs on the dip by 3.0e-4 at γ = 0.25 sample, 6.6e-6 at 0.5 and 4.1e-9 at 1
+([`kernels.md`](kernels.md), Lorentzian and Voigt): like the Gaussian, it
+rings only when narrower than about a sample.
 
 The errors fall with width as the transforms fall with frequency: about
 1.2e-3/w for the top-hat, 1.8e-4/w^(3/2) for rotation and 2.5e-4/w² for
