@@ -4,8 +4,8 @@
 # Figures and numbers for `doc/kernels.md`: every kernel at a common FWHM against
 # the Gaussian of that FWHM; how fast their transfer functions fall; the masked
 # fiber and its top-hat approximation; a point source's seeing, Gaussian or Moffat,
-# clipped by a slit, against the filled slit; and what each reading of a sampled
-# kernel does to it.
+# clipped by a slit, against the filled slit; a slitless source's projected
+# exponential disk; and what each reading of a sampled kernel does to it.
 #
 # Offsets `t` and frequencies `ν` are in units of the common FWHM, and profiles
 # have unit area.
@@ -93,6 +93,9 @@ u_half = brentq(lambda u: c1 * np.sqrt(1 - u**2) + c2 * (1 - u**2) - (c1 + c2) /
 vsini = 0.5 / u_half                                    # rotation half-width
 zeta = 1 / 0.6994548019                                 # macroturbulence: FWHM = 0.69945 ζ
 radius = 1 / np.sqrt(3)                                 # projected circle: FWHM = √3 r
+fwhm_disk = fwhm_symmetric(
+    lambda tt: np.atleast_1d(kernels.exponential_disk_profile(jnp.asarray(tt), 1.0)), 3.0)
+h_disk = 1 / fwhm_disk                                  # exponential disk: FWHM = 2.514 h
 
 
 def masked_optics(nu, r):
@@ -136,13 +139,14 @@ INSTRUMENTAL = [
     ("Seeing in a slit ⊗ G\nFWHM 0.6 w, " r"$\sigma_G$" " = w/10",
      profile_from_transfer(lambda nu: slit_optics(nu, w_slit), t)),
 ]
-SAMPLED = [
+OTHERS = [
+    ("Exponential disk\n(a slitless source)", kernels.exponential_disk_profile(t, h_disk)),
     (f"Generalized Gaussian\nβ = {BETA_GG}", kernels.generalized_gaussian_profile(t, 1.0, BETA_GG)),
     (f"Moffat, truncated\nβ = {BETA_MOFFAT}", kernels.moffat_profile(t, 1.0, BETA_MOFFAT, CUTOFF)),
 ]
 ROWS = [("Physical kernels, named by the Smoother", PHYSICAL),
         ("Instrumental kernels with closed-form transfer functions", INSTRUMENTAL),
-        ("Instrumental kernels used as samples", SAMPLED)]
+        ("A slitless source, and instrumental kernels used as samples", OTHERS)]
 
 # check: every profile but the top-hat (which has no slope there) is at half its
 # maximum at |t| = 1/2 from its peak
@@ -156,8 +160,9 @@ for _, row in ROWS:
 # ## Profiles
 #
 # Each kernel (dark) against the Gaussian of the same FWHM (dashed), in three
-# groups: the physical kernels the `Smoother` names, the instrumental ones with
-# closed-form transfer functions, and two measured LSF shapes that have none and
+# groups: the physical kernels the `Smoother` names; the instrumental ones with
+# closed-form transfer functions; and a slitless source's projected exponential
+# disk, with two measured LSF shapes that have no closed-form transfer function and
 # are used as samples.
 
 # %%
@@ -188,14 +193,15 @@ for r, (subfig, (heading, row)) in enumerate(zip(subfigs, ROWS)):
             ax.tick_params(labelleft=False)
         else:
             ax.set_ylabel("K × FWHM")
-        if r == 2 or (r == 1 and c >= len(SAMPLED)):
+        if r == 2 or (r == 1 and c >= len(OTHERS)):
             ax.set_xlabel("t / FWHM")
     if r == 2:
         # the legend sits in the row's empty slots
-        axes[2].plot([], [], color=TEXT, lw=1.2, label="the kernel")
-        axes[2].plot([], [], color=GRAY, lw=1.0, ls=(0, (3, 2)),
-                     label="the Gaussian of the same FWHM")
-        axes[2].legend(loc="center left", bbox_to_anchor=(0.0, 0.5))
+        slot = axes[len(OTHERS)]
+        slot.plot([], [], color=TEXT, lw=1.2, label="the kernel")
+        slot.plot([], [], color=GRAY, lw=1.0, ls=(0, (3, 2)),
+                  label="the Gaussian of the same FWHM")
+        slot.legend(loc="center left", bbox_to_anchor=(0.0, 0.5))
 save(fig, "kernels.png")
 
 # %% [markdown]
@@ -589,6 +595,27 @@ for ratio in (0.3, 1, 3, 10, 30, 100, 1000):
     err = max(np.max(np.abs(np.asarray(kernels.slit_transfer(jnp.asarray(nu_c[ok]), ratio, 1.0, s))
                             - slit_erf(nu_c[ok], ratio, 1.0, s))) for s in (0.0, 0.5))
     print(f"σ = {ratio:6g} a: within {err:.1e} of the erf form (ν a up to {nu_c[ok].max():.2f})")
+
+# %% [markdown]
+# ## The projected exponential disk
+#
+# An exponential disk of scale length h, summed along lines perpendicular to the
+# dispersion: its FWHM; the disk's half-light radius on the sky, which imaging
+# measures, in units of h; the light the kernel's wings hold beyond a reach R; and
+# how fast its transfer function falls.
+
+# %%
+from scipy.special import k1
+
+# the 2D disk's half-light radius: the light within r is 1 − (1 + r/h) exp(−r/h)
+r_half = brentq(lambda r: 1 - (1 + r) * np.exp(-r) - 0.5, 0.1, 5.0)
+print(f"FWHM = {fwhm_disk:.4f} h; the disk's half-light radius is {r_half:.4f} h")
+for R in (5, 10, 20, 30, 36):
+    tail = 2 * quad(lambda xx: xx * k1(xx) / np.pi, R, np.inf, epsabs=0, epsrel=1e-12)[0]
+    print(f"light beyond {R:2d} h: {tail:.1e}")
+# H falls as ν⁻³: its log slope between νh = 10 and 100
+H_d = np.asarray(kernels.exponential_disk_transfer(jnp.array([10.0, 100.0]), 1.0))
+print(f"H falls as ν^{np.log(H_d[1] / H_d[0]) / np.log(10):.3f}")
 
 # %% [markdown]
 # ## Readings of a sampled kernel

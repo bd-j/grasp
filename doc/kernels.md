@@ -96,8 +96,9 @@ functions; the masked fiber is clipped at a = 2r/3 and convolved with a
 Gaussian of σ_G = r/15, for a fiber image of radius r; and a point source's
 seeing, of FWHM 0.6 w, is clipped by a slit of width w at whose center it
 sits, and convolved with a Gaussian of σ_G = w/10 (Moffat seeing in a slit
-is compared with it in Seeing clipped by a slit, below). Bottom row: two
-measured LSF shapes with no closed-form transfer function, used as samples:
+is compared with it in Seeing clipped by a slit, below). Bottom row: a
+slitless source's kernel, the projected exponential disk; and two measured
+LSF shapes with no closed-form transfer function, used as samples:
 Robertson's (2017) fit to AAOmega's LSF, and NGSL's Moffat, truncated at
 11.6 FWHM.*
 
@@ -152,6 +153,10 @@ frequency. What differs from kernel to kernel is how fast it falls:
 
 - **Macroturbulence** extends to infinity too, and its cusp at the center
   makes its transform fall as `ν⁻²`.
+
+- **The projected exponential disk** extends to infinity too. Its slope is
+  continuous at the center, but its curvature diverges there, as `ln|t|`,
+  and its transform falls as `ν⁻³`.
 
 - **The generalized Gaussian** is the Gaussian at β = 2. For β not an even
   integer, `|t|^β` is not smooth at the center, and the transform falls as
@@ -845,6 +850,96 @@ Beyond either, raise `n_nodes` to about four times the oscillations.
   at 5.1 µm ([`references.md`](references.md)). Such an LSF enters grasp as
   a table (`LSF.from_table`), not as this kernel.
 
+### Projected exponential disk (a slitless source)
+
+In slitless spectroscopy (a grism or a prism, with no slit), each part of an
+extended source is dispersed from its own position. A point source's
+spectrum is smoothed by the PSF alone; an extended source's is also smoothed
+by its own image, summed perpendicular to the dispersion and projected into
+λ (the plate scale times the dispersion). The source plays the part of a
+slit whose width is its size along the dispersion. For an exponential disk,
+`exp(−r/h) / (2πh²)` of scale length h on the sky, that sum is
+
+```text
+K(t) = |t| K₁(|t|/h) / (πh²),       H(ν) = (1 + (2πhν)²)^(−3/2),
+```
+
+where K₁ is the modified Bessel function of the second kind of order 1, and
+h is now the disk's scale length along the dispersion, in the units of t.
+The transfer function follows from the projection-slice theorem: summing an
+image along a line keeps the slice of its 2D transform along the
+perpendicular direction, and the disk's 2D transform is
+`(1 + (2πhk)²)^(−3/2)`. The kernel is `exponential_disk_profile(t, h)` and
+`exponential_disk_transfer(nu, h)`; it is symmetric, so its mean is 0.
+
+- **An inclined disk.** The same theorem gives the kernel of an elliptical
+  disk, with scale lengths `h_maj` and `h_min` along its axes and its major
+  axis at an angle φ to the dispersion: the slice through its 2D transform
+  is the circular disk's, at the scale length
+  `h = √(h_maj² cos²φ + h_min² sin²φ)`. This holds for any elliptical
+  profile, and to 2.2e-16 against the inclined disk summed numerically
+  (`tests/test_kernels.py`, `test_exponential_disk_inclined`). A disk of
+  axis ratio q has `h_min = q h_maj`.
+
+- **Sizes.** The kernel's FWHM is 2.514 h, and the disk's half-light radius
+  on the sky, which imaging measures, is 1.678 h (the notebook). So a disk
+  of half-light radius 0.3″ through a grism of 350 Å per arcsec, its major
+  axis along the dispersion, smooths by a kernel of FWHM 157 Å.
+
+- **The wings** fall as `√|t| exp(−|t|/h)`, more slowly than a Gaussian's.
+  Beyond 10 h they hold 1.2e-4 of the light, beyond 20 h 7.7e-9, and beyond
+  36 h 1.1e-15, the Gaussian's share beyond its reach of 8σ (the notebook).
+  So the reach is 36 h, which is 14 times the FWHM; a smaller reach costs
+  less in banded sums, at the price of the light beyond it.
+
+- **The profile.** JAX has no K₁, so `exponential_disk_profile` takes the
+  sum along the line directly, `K(t) = (1/(πh)) ∫₀^∞ exp(−√((t/h)² + w²)) dw`,
+  by the trapezoid rule in τ with `w = exp((π/2) sinh τ)`, on 161 nodes. It
+  matches SciPy's K₁ to 1.7e-16 of the peak, `1/(πh)`, from t = 0 to 60 h,
+  including t = 0, where the form with K₁ is 0/0; and the disk summed along
+  lines by adaptive quadrature to 2.2e-16 (`test_exponential_disk_profile`).
+  The transfer function needs no K₁.
+
+- **Its transform** falls as `ν⁻³` (the notebook): the profile's slope is
+  continuous at the center, but its curvature diverges as `ln|t|`. It
+  matches a numerical transform of the profile to 1e-10, like the other
+  closed forms, and is differentiable in h, with `H = 1` and a zero gradient
+  at h = 0 (`test_transfer_is_transform_of_profile`,
+  `test_transfer_gradients`, `test_zero_width_gradients`).
+
+**As an instrument.** Give the disk as K and the PSF as G, in λ when the
+disk's scale length is constant in Å, as under a grism of constant Å per
+pixel ([`usage.md`](usage.md), An extended source without a slit):
+
+```python
+disk = LSF(sigma_lambda=21.0,                                      # the PSF, Å
+           transfer=lambda nu, lam: kernels.exponential_disk_transfer(nu, 70.8),
+           reach=lambda lam: np.full(np.shape(lam), 36 * 70.8))    # 36 h, Å
+```
+
+A diffraction-limited PSF's width grows as λ, and can be given as a function
+of `lam`; under a prism, whose dispersion varies strongly with λ, so do the
+disk's scale length and reach in Å. An LSF in velocity takes the disk too
+(it is symmetric), where its scale length in km/s is constant over the range
+fitted. In the banded sums, the disk ⊗ G errs on the unit tones of
+`test_kernel_tones` by at most 2.3e-12 up to 0.3 cycles per grid step, and
+2.6e-7 near the Nyquist frequency.
+
+**What it leaves out.**
+
+- **Other profiles.** A Gaussian source's kernel is a Gaussian, which joins
+  G. A Sérsic profile of index other than 1 has no closed-form slice, and
+  neither does a real galaxy's image: the source's direct image, summed
+  perpendicular to the dispersion and projected into λ, is a table
+  (`LSF.from_table`).
+
+- **A spectrum that varies across the source.** The kernel smooths the
+  spectrum only if the spectrum is the same everywhere in the source. Line
+  emission distributed differently from the continuum, or color gradients,
+  need a kernel each: smooth each component of the model with its own scale
+  length, and add them. Each roll angle of a slitless survey has its own φ,
+  and so its own kernel.
+
 ### Generalized Gaussian
 
 ```text
@@ -1038,13 +1133,13 @@ is called on the flattened frequencies and reshaped; `LSF.from_table` and
 `PRF.from_table` do this for a table that is the same at every wavelength.
 With the Gaussian factor G of at least 1.5 grid steps, the banded sums are
 exact for sharp kernels too. On unit tones, the top-hat, rotation,
-macroturbulence, projected circle, fiber LSF, generalized Gaussian and
-Moffat, each convolved with G, err by at most 1.6e-11 up to 0.3 cycles per
-grid step, and the off-center slits, Gaussian and Moffat, asymmetric, by
-3.2e-11 and 2.6e-11; near the Nyquist frequency they err by at most 3.2e-6,
-below the 1.5e-5 of the Gaussian alone. Without G, a top-hat 10 grid steps
-wide, summed at the nodes, errs by up to 8.5e-2 (`tests/test_direct.py`,
-`test_kernel_tones`).
+macroturbulence, projected circle, fiber LSF, exponential disk, generalized
+Gaussian and Moffat, each convolved with G, err by at most 1.6e-11 up to 0.3
+cycles per grid step, and the off-center slits, Gaussian and Moffat,
+asymmetric, by 3.2e-11 and 2.6e-11; near the Nyquist frequency they err by
+at most 3.2e-6, below the 1.5e-5 of the Gaussian alone. Without G, a top-hat
+10 grid steps wide, summed at the nodes, errs by up to 8.5e-2
+(`tests/test_direct.py`, `test_kernel_tones`).
 
 ## Validation
 
@@ -1075,6 +1170,11 @@ wide, summed at the nodes, errs by up to 8.5e-2 (`tests/test_direct.py`,
   limits: the Gaussian slit as β grows, the unclipped Moffat in a wide slit,
   and the slit's top-hat;
 
+- the projected exponential disk's profile against SciPy's K₁, to 1.7e-16
+  of its peak, and against the disk summed along lines; and an inclined
+  disk's projection against the profile at its scale length along the
+  dispersion, to 2.2e-16;
+
 - sampled kernels against the transforms of their interpolants, including
   an asymmetric one, to 1e-11, and the change in variance each reading
   makes;
@@ -1083,8 +1183,8 @@ wide, summed at the nodes, errs by up to 8.5e-2 (`tests/test_direct.py`,
   Gaussian against his AAOmega fit;
 
 - gradients of every width and shape parameter (including ε, h₃, h₄, both
-  widths of the masked fiber, the slit's σ (or FWHM and β), a and s, and
-  sampled values)
+  widths of the masked fiber, the slit's σ (or FWHM and β), a and s, the
+  disk's scale length, and sampled values)
   against finite differences, to second order, and finite, zero gradients
   at zero width.
 
