@@ -195,9 +195,11 @@ kinds of shape:
 are band-limited: sinc² and the projected Airy pattern, whose transfer
 functions are zero above `ν = 1/δ` (Diffraction, below). A pupil of finite
 size passes no spatial frequency above its size over the wavelength, and
-these kernels are its diffraction patterns. Every other transfer function
-in `grasp.kernels` is nonzero at arbitrarily high frequencies. What differs
-from kernel to kernel is how fast it falls:
+these kernels are its diffraction patterns. Since every instrument has a
+pupil, every physical LSF is band-limited too, though usually far above the
+frequencies its pixels sample ([`diffraction.md`](diffraction.md)). Every
+other transfer function in `grasp.kernels` is nonzero at arbitrarily high
+frequencies. What differs from kernel to kernel is how fast it falls:
 
 - **Kernels of finite extent** cannot be band-limited, since a function that
   is zero outside an interval has a transform that is zero over no interval.
@@ -920,7 +922,9 @@ Beyond either, raise `n_nodes` to about four times the oscillations.
   point source's resolving power in G395H about 1.9 times the nominal value
   for a uniformly illuminated shutter at 2.9 µm, falling to about 1.5 times
   at 5.1 µm ([`references.md`](references.md)). Such an LSF enters grasp as
-  a table (`LSF.from_table`), not as this kernel.
+  a table (`LSF.from_table`), not as this kernel. When the light across a
+  slit is coherent, and why grasp offers no kernel for it, is described in
+  [`diffraction.md`](diffraction.md) (Coherent light).
 
 ### Projected exponential disk (a slitless source)
 
@@ -1110,16 +1114,22 @@ as `1/R` for both, and faster than any power for the Gaussian.*
   `−4|ν|/π` for the projected Airy pattern. This kink of H at `ν = 0` is
   the `t⁻²` wings (`test_diffraction_zero_width_gradients`).
 
-**Where they matter.** Behind a seeing-limited slit, diffraction is
-negligible: an echelle's diffraction limit, mN, is several 10⁵. It sets the
-LSF of slitless spectra of point sources from space, and of
-diffraction-limited spectrographs. For a grism near a pupil, the grating's
-diffraction and the telescope's PSF are the same thing, and a point
-source's LSF is the PSF summed perpendicular to the dispersion: for an
-unobstructed circular pupil of diameter D, the projected Airy pattern with
-δ = λ/D on the sky, times the dispersion in Å per radian. With a constant Å
-per pixel, δ in Å then grows as λ, so it is constant in velocity, and the
-kernel joins the FFT's product.
+**Where they matter.** Behind a seeing-limited slit, diffraction is small:
+δ is `(λ/D)/φ` of the slit's image, for a telescope of diameter D and a
+slit of width φ on the sky, 1–10% for most such slits, so the diffraction
+limit of the resolving power, mN, lies 10–100 times above the slit's. It
+rounds the slit's edges and adds faint `t⁻²` wings: a filled slit's LSF is
+the slit's top-hat ⊗ the pattern, the product `tophat_transfer(nu, w) *
+projected_airy_transfer(nu, delta)` ([`diffraction.md`](diffraction.md),
+which gives its closed forms and explains what the Gaussian G stands for
+beside it). Diffraction sets the LSF of slitless spectra of point sources
+from space, and of diffraction-limited spectrographs. For a grism near a
+pupil, the grating's diffraction and the telescope's PSF are the same
+thing, and a point source's LSF is the PSF summed perpendicular to the
+dispersion: for an unobstructed circular pupil of diameter D, the projected
+Airy pattern with δ = λ/D on the sky, times the dispersion in Å per radian.
+With a constant Å per pixel, δ in Å then grows as λ, so it is constant in
+velocity, and the kernel joins the FFT's product.
 
 **As an instrument.** Give the diffraction kernel as K. In velocity,
 `sigma_v = 0` is allowed with a K, and since H is zero above `1/δ` the FFT
@@ -1610,6 +1620,13 @@ at most 3.2e-6, below the 1.5e-5 of the Gaussian alone. Without G, a top-hat
   Airy profile against SciPy's Struve function, to 4.1e-15; their FWHM;
   and their finite gradients at zero width, `−|ν|` and `−4|ν|/π`;
 
+- a filled slit under each diffraction pattern, the inverse transform of
+  `tophat_transfer` times the pattern's transfer function, against its
+  closed form: Casini & de Wijn's eq. 24 for sinc², to 8.9e-16 of the
+  peak, and for the projected Airy pattern the difference of its
+  antiderivative across the slit, to 1.5e-10, the accuracy of SciPy's
+  `it2struve0` ([`diffraction.md`](diffraction.md));
+
 - the Lorentzian against the inverse transform of its transfer function,
   to 4.4e-16, and its gradient at zero width, `−2π|ν|`; the Voigt profile
   against SciPy's, to 3.9e-14, and its limits, the Gaussian and the
@@ -1649,6 +1666,10 @@ sinc² and Lorentzian, by their antiderivatives.
 
 - Cappellari, M. 2017, MNRAS 466, 798: the Gauss-Hermite series by its
   analytic transform.
+
+- Casini, R. & de Wijn, A. G. 2014, arXiv:1409.0137: a filled slit under
+  diffraction, for incoherent and coherent light
+  ([`diffraction.md`](diffraction.md)).
 
 - de Graaff, A. et al. 2024, A&A (arXiv:2308.09742): the resolving power
   of NIRSpec's micro-shutters for a point source, by Fourier optics.

@@ -794,6 +794,79 @@ def test_diffraction_gradients(width):
                 eps=1e-5 * width)
 
 
+def _filled_slit_sinc2(t, width, delta):
+    """A top-hat of full width w convolved with sinc², of unit area: Casini & de Wijn's (2014) eq. 24.
+
+    ``K(t) = [Si(2θ₋) + Si(2θ₊) − sin²θ₋/θ₋ − sin²θ₊/θ₊] / (π w)``, with
+    ``θ± = π(w/2 ± t)/δ`` (Wadsworth 1897). The paper's form has a plateau of
+    1 in a wide slit; dividing by w gives unit area.
+    """
+    from scipy.special import sici
+
+    theta_m, theta_p = np.pi * (width / 2 - t) / delta, np.pi * (width / 2 + t) / delta
+    # sin²θ/θ, which is 0 at θ = 0
+    s2 = lambda th: np.sinc(th / np.pi) * np.sin(th)
+    return (sici(2 * theta_m)[0] + sici(2 * theta_p)[0] - s2(theta_m) - s2(theta_p)) / (np.pi * width)
+
+
+def _projected_airy_cumulative(t, delta):
+    """``∫₀^t`` of the projected Airy profile: ``sign(t) {1/2 − [H₁(z)/z + ∫_z^∞ H₀(s)/s ds]/π}``.
+
+    With ``z = 2π|t|/δ``. The profile is ``(2/π) H₁(z)/z² dz`` in z, and the
+    Struve recurrences give ``H₁/z² = H₀/(2z) − (H₁/z)′/2``; SciPy's
+    ``it2struve0`` is ``∫_z^∞ H₀(s)/s ds``, π/2 at z = 0. It sets this form's
+    accuracy: against mpmath, within 1.2e-16 for z ≤ 2, but 1.8e-13 at
+    z = 15 and 1.9e-9 at z = 30.
+    """
+    from scipy.special import it2struve0, struve
+
+    z = 2 * np.pi * np.abs(t) / delta
+    zz = np.maximum(z, 1e-300)
+    return np.sign(t) * (0.5 - (np.where(z > 0, struve(1, zz) / zz, 0.0) + it2struve0(z)) / np.pi)
+
+
+# a filled slit of full width w under each diffraction pattern, in closed form, as functions of
+# (t, w, δ), with the tolerance relative to the peak that the closed form's accuracy allows
+FILLED_SLIT = {"sinc2": (_filled_slit_sinc2, 1e-14),
+               "projected_airy": (lambda t, w, d: (_projected_airy_cumulative(t + w / 2, d)
+                                                   - _projected_airy_cumulative(t - w / 2, d)) / w,
+                                  1e-9)}
+
+
+@pytest.mark.filterwarnings("ignore::scipy.integrate.IntegrationWarning")
+@pytest.mark.parametrize("ratio", [0.3, 3.0, 30.0])
+@pytest.mark.parametrize("name", DIFFRACTION)
+def test_filled_slit_diffraction(name, ratio):
+    """A filled slit under diffraction, as the product ``tophat_transfer × H``, matches its closed form.
+
+    The LSF of a slit filled with incoherent light is the slit's image, a
+    top-hat of full width w, convolved with the diffraction pattern
+    (``doc/diffraction.md``). grasp gives it as the product of the two
+    transfer functions, which is zero above ``ν = 1/δ``, so its inverse
+    transform over that band, ``2 ∫₀^{1/δ} H(ν) cos(2πνt) dν``, is checked
+    against closed forms: for sinc², eq. 24 of Casini & de Wijn (2014); for
+    the projected Airy pattern, the difference of its antiderivative across
+    the slit. For w = 0.3, 3 and 30 δ (diffraction-dominated, comparable,
+    slit-dominated), at the center, inside, at and beyond the slit's edges,
+    out to 300 δ. Measured: within 8.9e-16 of the peak for sinc², and 1.5e-10
+    for the projected Airy pattern, whose closed form is limited by SciPy's
+    ``it2struve0`` (`_projected_airy_cumulative`). At w = 30 δ the quadrature
+    warns of rounding at its requested 1e-15, but meets it.
+    """
+    (profile_closed, tolerance), transfer = FILLED_SLIT[name], DIFFRACTION[name][1]
+    delta = 1.7
+    width = ratio * delta
+    t = np.concatenate([width * np.array([0.0, 0.25, 0.5, 0.75, 1.5]),
+                        delta * np.array([0.4, 3.0, 40.0, 300.0])])
+    # inverse transform of the product of the transfer functions, over its band
+    H = lambda nu: float(kernels.tophat_transfer(jnp.asarray(nu), width)
+                         * transfer(jnp.asarray(nu), delta))
+    inverse = np.array([2 * quad(H, 0, 1 / delta, weight="cos", wvar=2 * np.pi * ti, limit=2000,
+                                 epsabs=1e-15, epsrel=1e-13)[0] for ti in t])
+    expected = profile_closed(t, width, delta)
+    assert np.max(np.abs(inverse - expected)) < tolerance * expected[0]
+
+
 def test_lorentzian_profile_is_inverse_transform():
     """The Lorentzian is the inverse transform of ``exp(−2πγ|ν|)``, and its transfer function is 1 at ν = 0.
 
